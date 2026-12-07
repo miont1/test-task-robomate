@@ -220,3 +220,20 @@ async def test_api_key_protects_mutations_and_scheduler_starts_cleanly(tmp_path:
             )
             assert auth_patch.status_code == 200
             assert auth_patch.json()["crm_status"] == "rejected"
+
+            missing_patch = await client.patch(
+                "/api/leads/99999/status",
+                headers={"X-API-Key": "robomate-secret-token"},
+                json={"crm_status": "contacted"},
+            )
+            assert missing_patch.status_code == 404
+            assert "Lead 99999 not found" in missing_patch.json()["detail"]
+
+            # Simulate broken DB path to verify DatabaseUnavailableError -> degraded health.
+            app.state.lead_service._session_factory = lambda: (_ for _ in ()).throw(
+                OSError("DB offline")
+            )
+            degraded = await client.get("/api/health")
+            assert degraded.status_code == 200
+            assert degraded.json()["status"] == "degraded"
+            assert degraded.json()["database"] == "error"

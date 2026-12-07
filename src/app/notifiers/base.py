@@ -10,7 +10,7 @@ import httpx
 from pydantic import BaseModel
 
 from app.core.config import Settings
-from app.db.models import Lead
+from app.schemas.lead import HotLeadPayload
 
 
 class NotificationResult(BaseModel):
@@ -28,7 +28,7 @@ class BaseNotifier(ABC):
     channel_name: ClassVar[str]
 
     @abstractmethod
-    async def send(self, client: httpx.AsyncClient, lead: Lead) -> NotificationResult:
+    async def send(self, client: httpx.AsyncClient, lead: HotLeadPayload) -> NotificationResult:
         """Deliver a hot lead to the external channel and return a NotificationResult."""
 
 

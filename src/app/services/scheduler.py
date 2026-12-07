@@ -6,9 +6,10 @@ from datetime import UTC
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from app.core.exceptions import PipelineAlreadyRunningError
 from app.core.logging import get_logger
 from app.db.models import RunTrigger
-from app.services.pipeline import PipelineAlreadyRunningError, PipelineService
+from app.services.pipeline import PipelineService
 
 logger = get_logger(__name__)
 

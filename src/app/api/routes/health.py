@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db_session, get_scheduler
+from app.api.deps import get_lead_service, get_scheduler
+from app.core.exceptions import DatabaseUnavailableError
 from app.core.security import get_runtime_settings
 from app.schemas.run import HealthResponse
+from app.services.lead_service import LeadService
 from app.services.scheduler import SchedulerManager
 
 router = APIRouter(tags=["health"])
@@ -17,15 +17,15 @@ router = APIRouter(tags=["health"])
 @router.get("/health", response_model=HealthResponse)
 async def health_check(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    lead_service: LeadService = Depends(get_lead_service),
     scheduler: SchedulerManager | None = Depends(get_scheduler),
 ) -> HealthResponse:
     """Report database connectivity, scheduler status, and active integrations."""
     settings = get_runtime_settings(request)
     db_status = "ok"
     try:
-        await session.execute(text("SELECT 1"))
-    except Exception:
+        await lead_service.check_database_health()
+    except DatabaseUnavailableError:
         db_status = "error"
 
     collectors = getattr(request.app.state, "collectors", [])

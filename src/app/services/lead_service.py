@@ -1,17 +1,26 @@
-"""Database query and CRM mutation service for leads, stats, and run history."""
+"""Database query and CRM mutation service encapsulating all persistence details."""
 
 from __future__ import annotations
 
-from sqlalchemy import Select, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import Select, func, or_, select, text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
+from app.core.exceptions import DatabaseUnavailableError, LeadNotFoundError, StorageError
+from app.core.logging import get_logger
 from app.db.models import CRMStatus, Lead, ProcessingStatus, ScrapeRun
+from app.schemas.lead import LeadListResponse, LeadRead
 from app.schemas.run import DashboardStats, ScrapeRunRead
+
+logger = get_logger(__name__)
 
 
 class LeadService:
-    """Encapsulate CRM read/filter queries, status updates, and KPI aggregation."""
+    """Encapsulate CRM queries, status updates, KPI aggregation, and DB health checks."""
+
+    def __init__(self, *, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
 
     @staticmethod
     def _apply_filters(
@@ -44,9 +53,17 @@ class LeadService:
             )
         return stmt
 
+    async def check_database_health(self) -> None:
+        """Verify database connectivity or raise DatabaseUnavailableError."""
+        try:
+            async with self._session_factory() as session:
+                await session.execute(text("SELECT 1"))
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning("Database health check failed: %s", exc)
+            raise DatabaseUnavailableError("Database connection check failed.") from exc
+
     async def list_leads(
         self,
-        session: AsyncSession,
         *,
         qualified_only: bool = True,
         min_score: int | None = None,
@@ -55,136 +72,180 @@ class LeadService:
         search: str | None = None,
         limit: int = 50,
         offset: int = 0,
-    ) -> tuple[list[Lead], int]:
+    ) -> LeadListResponse:
         """Return paginated leads matching CRM filters along with total count."""
-        count_stmt = self._apply_filters(
-            select(func.count(Lead.id)),
-            qualified_only=qualified_only,
-            min_score=min_score,
-            crm_status=crm_status,
-            source=source,
-            search=search,
-        )
-        total = int((await session.execute(count_stmt)).scalar_one())
+        try:
+            async with self._session_factory() as session:
+                count_stmt = self._apply_filters(
+                    select(func.count(Lead.id)),
+                    qualified_only=qualified_only,
+                    min_score=min_score,
+                    crm_status=crm_status,
+                    source=source,
+                    search=search,
+                )
+                total = int((await session.execute(count_stmt)).scalar_one())
 
-        items_stmt = (
-            self._apply_filters(
-                select(Lead).options(selectinload(Lead.notifications)),
-                qualified_only=qualified_only,
-                min_score=min_score,
-                crm_status=crm_status,
-                source=source,
-                search=search,
-            )
-            .order_by(Lead.score.desc().nullslast(), Lead.published_at.desc(), Lead.id.desc())
-            .limit(limit)
-            .offset(offset)
-        )
-        items = list((await session.execute(items_stmt)).scalars().all())
-        return items, total
+                items_stmt = (
+                    self._apply_filters(
+                        select(Lead).options(selectinload(Lead.notifications)),
+                        qualified_only=qualified_only,
+                        min_score=min_score,
+                        crm_status=crm_status,
+                        source=source,
+                        search=search,
+                    )
+                    .order_by(
+                        Lead.score.desc().nullslast(),
+                        Lead.published_at.desc(),
+                        Lead.id.desc(),
+                    )
+                    .limit(limit)
+                    .offset(offset)
+                )
+                items = list((await session.execute(items_stmt)).scalars().all())
+                return LeadListResponse(
+                    items=[LeadRead.model_validate(item) for item in items],
+                    total=total,
+                    limit=limit,
+                    offset=offset,
+                )
+        except SQLAlchemyError as exc:
+            logger.exception("Failed to list leads: %s", exc)
+            raise StorageError("Failed to query leads from database.") from exc
 
-    async def get_lead(self, session: AsyncSession, lead_id: int) -> Lead | None:
-        """Fetch a single lead with its notification logs."""
-        stmt = select(Lead).options(selectinload(Lead.notifications)).where(Lead.id == lead_id)
-        return (await session.execute(stmt)).scalar_one_or_none()
+    async def get_lead(self, lead_id: int) -> LeadRead:
+        """Fetch a single lead with its notification logs or raise LeadNotFoundError."""
+        try:
+            async with self._session_factory() as session:
+                stmt = (
+                    select(Lead).options(selectinload(Lead.notifications)).where(Lead.id == lead_id)
+                )
+                lead = (await session.execute(stmt)).scalar_one_or_none()
+        except SQLAlchemyError as exc:
+            logger.exception("Failed to fetch lead %d: %s", lead_id, exc)
+            raise StorageError(f"Failed to fetch lead {lead_id}.") from exc
+
+        if lead is None:
+            raise LeadNotFoundError(lead_id)
+        return LeadRead.model_validate(lead)
 
     async def update_crm_status(
         self,
-        session: AsyncSession,
         lead_id: int,
         crm_status: CRMStatus,
-    ) -> Lead | None:
-        """Transition a lead's CRM status and return the updated lead."""
-        lead = await self.get_lead(session, lead_id)
-        if lead is None:
-            return None
+    ) -> LeadRead:
+        """Transition a lead's CRM status or raise LeadNotFoundError."""
+        try:
+            async with self._session_factory() as session:
+                stmt = (
+                    select(Lead).options(selectinload(Lead.notifications)).where(Lead.id == lead_id)
+                )
+                lead = (await session.execute(stmt)).scalar_one_or_none()
+                if lead is None:
+                    raise LeadNotFoundError(lead_id)
 
-        lead.crm_status = crm_status
-        await session.commit()
-        return await self.get_lead(session, lead_id)
+                lead.crm_status = crm_status
+                await session.commit()
+                await session.refresh(lead)
+                return LeadRead.model_validate(lead)
+        except LeadNotFoundError:
+            raise
+        except SQLAlchemyError as exc:
+            logger.exception("Failed to update CRM status for lead %d: %s", lead_id, exc)
+            raise StorageError(f"Failed to update lead {lead_id}.") from exc
 
-    async def list_runs(
-        self,
-        session: AsyncSession,
-        *,
-        limit: int = 20,
-    ) -> list[ScrapeRun]:
+    async def list_runs(self, *, limit: int = 20) -> list[ScrapeRunRead]:
         """Return the most recent pipeline executions."""
-        stmt = (
-            select(ScrapeRun)
-            .order_by(ScrapeRun.started_at.desc(), ScrapeRun.id.desc())
-            .limit(limit)
-        )
-        return list((await session.execute(stmt)).scalars().all())
+        try:
+            async with self._session_factory() as session:
+                stmt = (
+                    select(ScrapeRun)
+                    .order_by(ScrapeRun.started_at.desc(), ScrapeRun.id.desc())
+                    .limit(limit)
+                )
+                runs = list((await session.execute(stmt)).scalars().all())
+                return [ScrapeRunRead.model_validate(run) for run in runs]
+        except SQLAlchemyError as exc:
+            logger.exception("Failed to list scrape runs: %s", exc)
+            raise StorageError("Failed to query scrape runs.") from exc
 
-    async def get_dashboard_stats(
-        self,
-        session: AsyncSession,
-        *,
-        hot_threshold: int = 7,
-    ) -> DashboardStats:
+    async def get_dashboard_stats(self, *, hot_threshold: int = 7) -> DashboardStats:
         """Compute KPI aggregates and fetch the latest scrape run."""
-        total_posts_seen = int((await session.execute(select(func.count(Lead.id)))).scalar_one())
-        qualified_leads = int(
-            (
-                await session.execute(
-                    select(func.count(Lead.id)).where(
-                        Lead.processing_status == ProcessingStatus.QUALIFIED
-                    )
+        try:
+            async with self._session_factory() as session:
+                total_posts_seen = int(
+                    (await session.execute(select(func.count(Lead.id)))).scalar_one()
                 )
-            ).scalar_one()
-        )
-        filtered_out_posts = int(
-            (
-                await session.execute(
-                    select(func.count(Lead.id)).where(
-                        Lead.processing_status == ProcessingStatus.FILTERED_OUT
-                    )
+                qualified_leads = int(
+                    (
+                        await session.execute(
+                            select(func.count(Lead.id)).where(
+                                Lead.processing_status == ProcessingStatus.QUALIFIED
+                            )
+                        )
+                    ).scalar_one()
                 )
-            ).scalar_one()
-        )
-        hot_leads = int(
-            (
-                await session.execute(
-                    select(func.count(Lead.id)).where(
-                        Lead.processing_status == ProcessingStatus.QUALIFIED,
-                        Lead.score.is_not(None),
-                        Lead.score >= hot_threshold,
-                    )
+                filtered_out_posts = int(
+                    (
+                        await session.execute(
+                            select(func.count(Lead.id)).where(
+                                Lead.processing_status == ProcessingStatus.FILTERED_OUT
+                            )
+                        )
+                    ).scalar_one()
                 )
-            ).scalar_one()
-        )
+                hot_leads = int(
+                    (
+                        await session.execute(
+                            select(func.count(Lead.id)).where(
+                                Lead.processing_status == ProcessingStatus.QUALIFIED,
+                                Lead.score.is_not(None),
+                                Lead.score >= hot_threshold,
+                            )
+                        )
+                    ).scalar_one()
+                )
 
-        crm_rows = (
-            await session.execute(
-                select(Lead.crm_status, func.count(Lead.id))
-                .where(Lead.processing_status == ProcessingStatus.QUALIFIED)
-                .group_by(Lead.crm_status)
-            )
-        ).all()
-        by_crm_status: dict[str, int] = {status.value: 0 for status in CRMStatus}
-        for crm_status, count in crm_rows:
-            key = crm_status.value if isinstance(crm_status, CRMStatus) else str(crm_status)
-            by_crm_status[key] = int(count)
+                crm_rows = (
+                    await session.execute(
+                        select(Lead.crm_status, func.count(Lead.id))
+                        .where(Lead.processing_status == ProcessingStatus.QUALIFIED)
+                        .group_by(Lead.crm_status)
+                    )
+                ).all()
+                by_crm_status: dict[str, int] = {status.value: 0 for status in CRMStatus}
+                for crm_status, count in crm_rows:
+                    key = crm_status.value if isinstance(crm_status, CRMStatus) else str(crm_status)
+                    by_crm_status[key] = int(count)
 
-        source_rows = (
-            await session.execute(
-                select(Lead.source, func.count(Lead.id))
-                .where(Lead.processing_status == ProcessingStatus.QUALIFIED)
-                .group_by(Lead.source)
-            )
-        ).all()
-        by_source = {str(source): int(count) for source, count in source_rows}
+                source_rows = (
+                    await session.execute(
+                        select(Lead.source, func.count(Lead.id))
+                        .where(Lead.processing_status == ProcessingStatus.QUALIFIED)
+                        .group_by(Lead.source)
+                    )
+                ).all()
+                by_source = {str(source): int(count) for source, count in source_rows}
 
-        recent_runs = await self.list_runs(session, limit=1)
-        last_run = ScrapeRunRead.model_validate(recent_runs[0]) if recent_runs else None
+                last_run_row = (
+                    await session.execute(
+                        select(ScrapeRun)
+                        .order_by(ScrapeRun.started_at.desc(), ScrapeRun.id.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                last_run = ScrapeRunRead.model_validate(last_run_row) if last_run_row else None
 
-        return DashboardStats(
-            total_posts_seen=total_posts_seen,
-            qualified_leads=qualified_leads,
-            filtered_out_posts=filtered_out_posts,
-            hot_leads=hot_leads,
-            by_crm_status=by_crm_status,
-            by_source=by_source,
-            last_run=last_run,
-        )
+                return DashboardStats(
+                    total_posts_seen=total_posts_seen,
+                    qualified_leads=qualified_leads,
+                    filtered_out_posts=filtered_out_posts,
+                    hot_leads=hot_leads,
+                    by_crm_status=by_crm_status,
+                    by_source=by_source,
+                    last_run=last_run,
+                )
+        except SQLAlchemyError as exc:
+            logger.exception("Failed to aggregate dashboard stats: %s", exc)
+            raise StorageError("Failed to compute dashboard statistics.") from exc

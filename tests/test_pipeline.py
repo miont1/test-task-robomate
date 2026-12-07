@@ -16,7 +16,7 @@ from app.db.models import Lead, NotificationLog, NotificationStatus, ProcessingS
 from app.filters import PreFilter
 from app.llm.base import BaseLLMQualifier
 from app.notifiers.base import BaseNotifier, NotificationResult
-from app.schemas.lead import LeadQualification
+from app.schemas.lead import HotLeadPayload, LeadQualification
 from app.services import PipelineAlreadyRunningError, PipelineService
 
 NOW = datetime.now(UTC)
@@ -82,7 +82,7 @@ class _SpyNotifier(BaseNotifier):
         self.succeed = succeed
         self.sent_ids: list[int] = []
 
-    async def send(self, client: httpx.AsyncClient, lead: Lead) -> NotificationResult:
+    async def send(self, client: httpx.AsyncClient, lead: HotLeadPayload) -> NotificationResult:
         self.sent_ids.append(lead.id)
         if self.succeed:
             return NotificationResult(

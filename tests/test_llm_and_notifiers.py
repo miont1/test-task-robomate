@@ -13,16 +13,16 @@ import pytest
 from app.collectors.base import RawPost
 from app.core.config import Settings, load_company_profile
 from app.core.rate_limit import AirtableRateLimiter
-from app.db.models import CRMStatus, Lead, ProcessingStatus
+from app.db.models import CRMStatus
 from app.llm import MockLLMQualifier, OpenAIQualifier, build_llm_qualifier
 from app.notifiers import AirtableNotifier, TelegramNotifier, build_active_notifiers
-from app.schemas.lead import LeadQualification
+from app.schemas.lead import HotLeadPayload, LeadQualification
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
 
 
-def _make_lead(*, lead_id: int = 1, source: str = "remoteok") -> Lead:
-    return Lead(
+def _make_lead(*, lead_id: int = 1, source: str = "remoteok") -> HotLeadPayload:
+    return HotLeadPayload(
         id=lead_id,
         source=source,
         source_channel="RemoteOK" if source == "remoteok" else "Ask HN",
@@ -30,9 +30,7 @@ def _make_lead(*, lead_id: int = 1, source: str = "remoteok") -> Lead:
         url=f"https://example.com/leads/{lead_id}",
         author="Acme AI",
         title="Senior AI Agent & Python Engineer at Acme AI",
-        body="Build autonomous LLM agents and FastAPI automation workflows.",
         published_at=NOW,
-        processing_status=ProcessingStatus.QUALIFIED,
         score=9,
         pain_summary="Needs production AI agent & workflow automation squad.",
         budget_stage_estimate="Funded role ($120k-$150k/yr equivalent)",

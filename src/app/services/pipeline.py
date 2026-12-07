@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Sequence
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.collectors.base import BaseCollector, RawPost
 from app.core.config import Settings
+from app.core.exceptions import PipelineAlreadyRunningError, StorageError
 from app.core.logging import get_logger
 from app.db.models import (
     CRMStatus,
@@ -27,12 +30,10 @@ from app.db.models import (
 from app.filters.pre_filter import PreFilter
 from app.llm.base import BaseLLMQualifier
 from app.notifiers.base import BaseNotifier
+from app.schemas.lead import HotLeadPayload
+from app.schemas.run import ScrapeRunRead
 
 logger = get_logger(__name__)
-
-
-class PipelineAlreadyRunningError(RuntimeError):
-    """Raised when a pipeline run is requested while another run is active."""
 
 
 class PipelineService:
@@ -183,13 +184,14 @@ class PipelineService:
                 .all()
             }
 
+            payload = HotLeadPayload.model_validate(lead)
             for notifier in self._notifiers:
                 channel = notifier.channel_name
                 existing = existing_logs.get(channel)
                 if existing is not None and existing.status == NotificationStatus.SENT:
                     continue
 
-                result = await notifier.send(self._http_client, lead)
+                result = await notifier.send(self._http_client, payload)
                 now = datetime.now(UTC)
                 if result.success:
                     status = NotificationStatus.SENT
@@ -220,7 +222,7 @@ class PipelineService:
 
         return notified_count
 
-    async def run(self, *, trigger: RunTrigger = RunTrigger.MANUAL) -> ScrapeRun:
+    async def run(self, *, trigger: RunTrigger = RunTrigger.MANUAL) -> ScrapeRunRead:
         """Execute one full lead-generation pipeline run under an overlap lock."""
         if self._run_lock.locked():
             raise PipelineAlreadyRunningError("A pipeline run is already in progress.")
@@ -359,16 +361,19 @@ class PipelineService:
                         scrape_run.notified_count,
                         scrape_run.error_count,
                     )
-                    return scrape_run
+                    return ScrapeRunRead.model_validate(scrape_run)
 
             except Exception as exc:
                 logger.exception("Pipeline run #%d failed fatally: %s", run_id, exc)
-                async with self._session_factory() as session:
-                    scrape_run = await session.get(ScrapeRun, run_id)
-                    if scrape_run is not None:
-                        scrape_run.status = RunStatus.FAILED
-                        scrape_run.error_count = max(1, len(errors) + 1)
-                        scrape_run.error_summary = "\n".join([*errors, str(exc)])[:4000]
-                        scrape_run.finished_at = datetime.now(UTC)
-                        await session.commit()
+                with suppress(SQLAlchemyError):
+                    async with self._session_factory() as session:
+                        scrape_run = await session.get(ScrapeRun, run_id)
+                        if scrape_run is not None:
+                            scrape_run.status = RunStatus.FAILED
+                            scrape_run.error_count = max(1, len(errors) + 1)
+                            scrape_run.error_summary = "\n".join([*errors, str(exc)])[:4000]
+                            scrape_run.finished_at = datetime.now(UTC)
+                            await session.commit()
+                if isinstance(exc, SQLAlchemyError):
+                    raise StorageError("Failed to persist pipeline run state.") from exc
                 raise

@@ -1,4 +1,4 @@
-"""FastAPI application factory, lifespan wiring, and static SPA mounting."""
+"""FastAPI application factory, lifespan wiring, exception handlers, and SPA mount."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -16,6 +16,12 @@ from app import __version__
 from app.api import api_router
 from app.collectors import BaseCollector, build_collectors
 from app.core.config import Settings, get_settings, load_company_profile
+from app.core.exceptions import (
+    DatabaseUnavailableError,
+    LeadNotFoundError,
+    PipelineAlreadyRunningError,
+    StorageError,
+)
 from app.core.logging import get_logger, setup_logging
 from app.db.models import RunTrigger
 from app.db.session import create_engine, create_session_factory
@@ -27,6 +33,44 @@ from app.services import LeadService, PipelineService, SchedulerManager
 logger = get_logger(__name__)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _register_exception_handlers(fastapi_app: FastAPI) -> None:
+    """Map custom domain exceptions to clean HTTP JSON error responses."""
+
+    @fastapi_app.exception_handler(LeadNotFoundError)
+    async def _lead_not_found_handler(_request: Request, exc: LeadNotFoundError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"detail": str(exc)},
+        )
+
+    @fastapi_app.exception_handler(PipelineAlreadyRunningError)
+    async def _pipeline_conflict_handler(
+        _request: Request,
+        exc: PipelineAlreadyRunningError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": str(exc)},
+        )
+
+    @fastapi_app.exception_handler(DatabaseUnavailableError)
+    async def _db_unavailable_handler(
+        _request: Request,
+        exc: DatabaseUnavailableError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": str(exc)},
+        )
+
+    @fastapi_app.exception_handler(StorageError)
+    async def _storage_error_handler(_request: Request, exc: StorageError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"detail": str(exc)},
+        )
 
 
 def create_app(
@@ -70,7 +114,7 @@ def create_app(
             llm_qualifier=qualifier,
             notifiers=active_notifiers,
         )
-        lead_service = LeadService()
+        lead_service = LeadService(session_factory=session_factory)
 
         scheduler: SchedulerManager | None = None
         if enable_scheduler:
@@ -131,6 +175,7 @@ def create_app(
         version=__version__,
         lifespan=lifespan,
     )
+    _register_exception_handlers(fastapi_app)
     fastapi_app.include_router(api_router)
 
     if _STATIC_DIR.is_dir():

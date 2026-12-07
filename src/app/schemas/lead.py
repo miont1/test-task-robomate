@@ -119,3 +119,23 @@ class LeadStatusUpdate(BaseModel):
     """Request payload for updating a lead's CRM workflow status."""
 
     crm_status: CRMStatus
+
+
+class HotLeadPayload(BaseModel):
+    """Persistence-agnostic hot-lead payload passed to external notifiers."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    source: str
+    source_channel: str | None = None
+    external_id: str
+    url: str
+    author: str | None = None
+    title: str
+    published_at: datetime
+    score: int | None = None
+    pain_summary: str | None = None
+    budget_stage_estimate: str | None = None
+    pitch_draft: str | None = None
+    crm_status: CRMStatus

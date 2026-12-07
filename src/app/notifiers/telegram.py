@@ -17,13 +17,13 @@ from tenacity import (
 from app.collectors.base import is_retryable_http_error
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.db.models import Lead
 from app.notifiers.base import (
     BaseNotifier,
     NotificationResult,
     parse_retry_after_seconds,
     register_notifier,
 )
+from app.schemas.lead import HotLeadPayload
 
 logger = get_logger(__name__)
 
@@ -63,7 +63,7 @@ class TelegramNotifier(BaseNotifier):
         )
 
     @staticmethod
-    def format_message(lead: Lead) -> str:
+    def format_message(lead: HotLeadPayload) -> str:
         """Render a safe HTML alert bounded within Telegram's 4096-character limit."""
         score = lead.score if lead.score is not None else "?"
         channel = html.escape(lead.source_channel or lead.source)
@@ -100,7 +100,7 @@ class TelegramNotifier(BaseNotifier):
             max=self._retry_max_wait,
         )(retry_state)
 
-    async def send(self, client: httpx.AsyncClient, lead: Lead) -> NotificationResult:
+    async def send(self, client: httpx.AsyncClient, lead: HotLeadPayload) -> NotificationResult:
         """Deliver a single hot lead alert to Telegram."""
         endpoint = f"https://api.telegram.org/bot{self._bot_token}/sendMessage"
         payload = {

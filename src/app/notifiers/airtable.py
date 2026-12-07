@@ -19,13 +19,13 @@ from app.collectors.base import is_retryable_http_error
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.core.rate_limit import AirtableRateLimiter
-from app.db.models import Lead
 from app.notifiers.base import (
     BaseNotifier,
     NotificationResult,
     parse_retry_after_seconds,
     register_notifier,
 )
+from app.schemas.lead import HotLeadPayload
 
 logger = get_logger(__name__)
 
@@ -97,7 +97,7 @@ class AirtableNotifier(BaseNotifier):
         return f"https://api.airtable.com/v0/{self._base_id}/{encoded_table}"
 
     @staticmethod
-    def build_fields(lead: Lead) -> dict[str, Any]:
+    def build_fields(lead: HotLeadPayload) -> dict[str, Any]:
         """Map an ORM Lead record into Airtable table column values."""
         return {
             "Title": lead.title[:500],
@@ -159,7 +159,7 @@ class AirtableNotifier(BaseNotifier):
                 ]
         return []
 
-    async def send(self, client: httpx.AsyncClient, lead: Lead) -> NotificationResult:
+    async def send(self, client: httpx.AsyncClient, lead: HotLeadPayload) -> NotificationResult:
         """Create a single lead record in Airtable."""
         try:
             record_ids = await self._post_records(
@@ -182,7 +182,7 @@ class AirtableNotifier(BaseNotifier):
     async def send_batch(
         self,
         client: httpx.AsyncClient,
-        leads: Sequence[Lead],
+        leads: Sequence[HotLeadPayload],
     ) -> list[NotificationResult]:
         """Deliver leads in Airtable-compliant batches of up to 10 records per request."""
         results: list[NotificationResult] = []
