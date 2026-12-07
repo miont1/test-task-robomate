@@ -358,3 +358,29 @@ def test_freshness_windows_168h_default_and_336h_hn_freelancer() -> None:
         pre_filter.evaluate(fifteen_day_freelancer, now=NOW).reason
         == "stale_post_exceeds_freshness_window"
     )
+
+
+def test_accepts_expanded_demand_signals_and_protects_seeking_freelancer() -> None:
+    pre_filter = PreFilter(freshness_hours=168)
+
+    demand_cases = [
+        ("Acme | Remote | SEEKING FREELANCER", "If you are looking for work on AI agents, DM us."),
+        ("FinOps | Remote | Seeking Contractor", "Need n8n workflow automation."),
+        ("Startup | Looking for a freelancer", "Build our LLM document extraction pipeline."),
+        ("OpsCo | Need a developer", "Help automate our RAG support knowledge base."),
+        ("RetailCo | Need an AI", "Automate our manual invoice triage workflow."),
+    ]
+    for title, body in demand_cases:
+        result = pre_filter.evaluate(_make_post(title=title, body=body), now=NOW)
+        assert result.passed is True, f"Expected pass for: {title}"
+        assert any(sig.startswith("demand:") for sig in result.matched_signals)
+
+    for_hire_cases = [
+        ("For Hire: AI Automation Engineer", "Building RAG and n8n agents."),
+        ("Available for hire - LLM Specialist", "Python and FastAPI specialist."),
+        ("SEEKING WORK | AI Engineer", "Experienced with LangChain and OpenAI."),
+    ]
+    for title, body in for_hire_cases:
+        result = pre_filter.evaluate(_make_post(title=title, body=body), now=NOW)
+        assert result.passed is False
+        assert result.reason == "supply_side_for_hire"

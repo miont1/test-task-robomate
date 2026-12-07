@@ -10,12 +10,16 @@ from pydantic import BaseModel, Field
 from app.collectors.base import RawPost
 from app.core.config import Settings
 
-_SUPPLY_SIDE_PATTERNS: tuple[re.Pattern[str], ...] = (
+_HARD_SUPPLY_SIDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*for\s+hire\s*\]", re.IGNORECASE),
     re.compile(r"\(\s*for\s+hire\s*\)", re.IGNORECASE),
     re.compile(r"^\s*for\s+hire\b", re.IGNORECASE),
     re.compile(r"\bseeking\s+work\b", re.IGNORECASE),
     re.compile(r"\bavailable\s+for\s+hire\b", re.IGNORECASE),
+    re.compile(r"\bi\s+(?:have\s+|just\s+)?applied\b", re.IGNORECASE),
+)
+
+_SOFT_SUPPLY_SIDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bopen\s+(?:for|to)\s+work\b", re.IGNORECASE),
     re.compile(r"\bhire\s+me\b", re.IGNORECASE),
     re.compile(
@@ -23,8 +27,12 @@ _SUPPLY_SIDE_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(r"\bi(?:'m|\s+am)\s+a\s+freelance(?:r|\s+\w+)", re.IGNORECASE),
-    re.compile(r"\bi\s+(?:have\s+|just\s+)?applied\b", re.IGNORECASE),
     re.compile(r"\bcheck\s+out\s+my\b", re.IGNORECASE),
+)
+
+_SEEKING_FREELANCER_OR_CONTRACTOR_RE = re.compile(
+    r"\bseeking\s+(?:a\s+)?(?:freelancers?|contractors?)\b",
+    re.IGNORECASE,
 )
 
 _ONSITE_PATTERN = re.compile(r"\bon-?site\b", re.IGNORECASE)
@@ -55,10 +63,10 @@ _SHOWCASE_TITLE_PATTERNS: tuple[re.Pattern[str], ...] = (
 _EXPLICIT_DEMAND_OVERRIDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*hiring\s*\]", re.IGNORECASE),
     re.compile(r"\(\s*hiring\s*\)", re.IGNORECASE),
-    re.compile(r"\bseeking\s+freelancer\b", re.IGNORECASE),
+    re.compile(r"\bseeking\s+(?:a\s+)?(?:freelancers?|contractors?)\b", re.IGNORECASE),
     re.compile(r"\blooking\s+to\s+hire\b", re.IGNORECASE),
-    re.compile(r"\bneed\s+(?:a|an)\s+developer\b", re.IGNORECASE),
-    re.compile(r"\blooking\s+for\s+an?\s+agency\b", re.IGNORECASE),
+    re.compile(r"\bneed\s+(?:a|an)\s+developer\b|\bneed\s+an?\s+ai\b", re.IGNORECASE),
+    re.compile(r"\blooking\s+for\s+(?:an?\s+)?(?:agency|freelancer)\b", re.IGNORECASE),
 )
 
 _DOMAIN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -90,19 +98,22 @@ _DOMAIN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 _DEMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("hiring_tag", re.compile(r"\[\s*hiring\s*\]|\(\s*hiring\s*\)", re.IGNORECASE)),
-    ("seeking_freelancer", re.compile(r"\bseeking\s+freelancer\b", re.IGNORECASE)),
+    (
+        "seeking_freelancer",
+        re.compile(r"\bseeking\s+(?:a\s+)?(?:freelancers?|contractors?)\b", re.IGNORECASE),
+    ),
     ("looking_to_hire", re.compile(r"\blooking\s+to\s+hire\b|\bhiring\b", re.IGNORECASE)),
     (
         "need_builder",
         re.compile(
-            r"\bneed\s+(?:a|an|someone)\s+(?:developer|engineer|agency|contractor|freelancer|expert|consultant|builder)\b",
+            r"\bneed\s+(?:a|an|someone)\s+(?:developer|engineer|agency|contractor|freelancer|expert|consultant|builder)\b|\bneed\s+an?\s+ai\b",
             re.IGNORECASE,
         ),
     ),
     (
         "looking_for_builder",
         re.compile(
-            r"\blooking\s+for\s+(?:a|an|someone\s+to\s+build|agency|contractor|developer|engineer|freelancer|consultant|partner)\b",
+            r"\blooking\s+for\s+(?:(?:a|an)\s+)?(?:freelancer|contractor|developer|engineer|agency|consultant|partner)\b|\blooking\s+for\s+someone\s+to\s+build\b",
             re.IGNORECASE,
         ),
     ),
@@ -292,7 +303,12 @@ class PreFilter:
         if post.source == "remoteok":
             return self._evaluate_remoteok(post)
 
-        if any(pattern.search(opening_text) for pattern in _SUPPLY_SIDE_PATTERNS):
+        is_hard_supply = any(pattern.search(opening_text) for pattern in _HARD_SUPPLY_SIDE_PATTERNS)
+        has_seeking_external = bool(_SEEKING_FREELANCER_OR_CONTRACTOR_RE.search(opening_text))
+        is_soft_supply = not has_seeking_external and any(
+            pattern.search(opening_text) for pattern in _SOFT_SUPPLY_SIDE_PATTERNS
+        )
+        if is_hard_supply or is_soft_supply:
             return PreFilterResult(
                 passed=False,
                 reason="supply_side_for_hire",
