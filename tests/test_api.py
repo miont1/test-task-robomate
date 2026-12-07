@@ -107,6 +107,14 @@ async def test_api_end_to_end_crm_and_pipeline_flow(tmp_path: Path) -> None:
                 "active_notifiers": ["telegram"],
             }
 
+            index_resp = await client.get("/")
+            assert index_resp.status_code == 200
+            assert "Robomate LeadGen" in index_resp.text
+
+            js_resp = await client.get("/static/app.js")
+            assert js_resp.status_code == 200
+            assert "handleRunScrape" in js_resp.text
+
             run_resp = await client.post("/api/pipeline/run")
             assert run_resp.status_code == 200
             run_data = run_resp.json()
