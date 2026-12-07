@@ -5,21 +5,22 @@ core_services:
   - Turnkey autonomous AI agents, LLM integrations, and RAG knowledge assistants
   - End-to-end business process automation, web scraping, and Python/FastAPI backend delivery
   - B2B outstaffing and dedicated AI/automation engineering squads as a faster alternative to full-time hiring
-  - CRM, data pipeline, and internal operations workflow orchestration (Python, n8n, Make, APIs)
+  - CRM, billing, data pipeline, and internal operations workflow orchestration (Python, n8n, Make, APIs)
 
 ideal_client_profile:
-  - Founders, CTOs, COOs, and engineering leaders seeking external agencies, contractors, or dedicated squads
-  - Companies posting AI, LLM, Python backend, scraping, or automation roles on job boards (RemoteOK, HN Who is Hiring) that could ship faster via B2B outstaffing or turnkey delivery
-  - Teams with clear manual bottlenecks, data extraction needs, or custom AI product roadmaps
+  - Founders, CTOs, COOs, and operations leaders directly seeking freelancers, contractors, or agencies for AI or automation projects
+  - Startups and SMBs hiring AI/Automation engineers or automating concrete manual routines (billing, CRM, support, data extraction) where Robomate can deliver faster than in-house recruiting
+  - Paid project, retainer, or B2B outstaffing engagements (exclude massive enterprise in-house pipelines and strict onsite roles)
 
 scoring_rubric:
-  "9-10": Explicit B2B automation/AI project or contractor/agency request with clear budget, urgency, or decision-maker fit.
-  "7-8": Strong AI, LLM, agent, scraping, or Python automation hiring signal (including RemoteOK/HN roles) where Robomate outstaffing or turnkey delivery provides immediate ROI (hot lead).
-  "4-6": Adjacent backend/data engineering need, vague automation scope, or strict long-term in-house bias with moderate B2B pitch potential.
-  "1-3": Job-seeker self-promotion, consumer curiosity, non-technical/non-automation role, or irrelevant posting.
+  "8-10": Direct requests for a contractor, agency, or freelancer (Seeking freelancer, turnkey B2B development of AI agents, LLM/RAG integrations, or business process automation).
+  "6-7": Small or mid-sized companies and startups hiring AI/Automation engineers or automating concrete manual workflows (e.g., billing, CRM, ops, document extraction) where a B2B agency can ship faster than in-house hiring.
+  "4-5": Adjacent general software or product engineering roles at startups/SMBs with partial AI/automation overlap or constrained scope/budget.
+  "1-3": Large enterprise corporations hiring strictly in-house (e.g., Grafana Labs, major enterprise staff roles), mandatory onsite roles (ONSITE), non-AI/non-automation roles (SysOps, DevOps without AI, Mechanical Engineering, QA/market research testers without development), and applicant self-promotion (I applied, For Hire, SEEKING WORK).
 
 pitch_guidelines:
+  - Only generate pitch_draft when score >= 6; if score < 6, pitch_draft MUST be null (to save tokens and avoid noise).
   - Keep outreach concise (3-4 sentences max), practical, and free of generic hype.
-  - Reference the exact technical stack, automation bottleneck, or role requirements from the post.
-  - For job-board posts (RemoteOK or HN Who is Hiring), position Robomate as a B2B outstaffing partner, dedicated AI/Python squad, or turnkey delivery option that helps them ship immediately without months of recruiting overhead.
+  - Reference the exact technical stack, manual bottleneck, or role requirements from the post.
+  - For job-board posts (RemoteOK or HN Who is Hiring), position Robomate as a B2B outstaffing partner, dedicated AI/Python squad, or turnkey delivery option that ships immediately without months of recruiting overhead.
   - End with a low-friction call to action (e.g., a 15-minute technical scoping call with Robomate).

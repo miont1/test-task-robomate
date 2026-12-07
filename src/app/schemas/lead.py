@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.db.models import CRMStatus, NotificationStatus, ProcessingStatus
 
@@ -36,11 +36,13 @@ class LeadQualification(BaseModel):
             "(e.g. Seed SaaS, $5k+ project, outstaffing retainer)."
         ),
     )
-    pitch_draft: str = Field(
-        ...,
-        min_length=10,
+    pitch_draft: str | None = Field(
+        default=None,
         max_length=2000,
-        description="Personalized 3-4 sentence B2B outreach message tailored for Robomate.",
+        description=(
+            "Personalized 3-4 sentence B2B outreach message tailored for Robomate when score >= 6. "
+            "MUST be null when score < 6."
+        ),
     )
     qualification_reasoning: str = Field(
         ...,
@@ -48,6 +50,16 @@ class LeadQualification(BaseModel):
         max_length=1000,
         description="Brief explanation justifying the assigned score against Robomate's rubric.",
     )
+
+    @model_validator(mode="after")
+    def _normalize_pitch_for_score(self) -> LeadQualification:
+        """Drop or normalize pitch_draft when score < 6 to eliminate low-fit outreach noise."""
+        if self.score < 6:
+            self.pitch_draft = None
+        elif self.pitch_draft is not None:
+            stripped = self.pitch_draft.strip()
+            self.pitch_draft = stripped or None
+        return self
 
 
 class NotificationLogRead(BaseModel):

@@ -37,6 +37,7 @@ class OpenAIQualifier(BaseLLMQualifier):
         profile: CompanyProfile,
         model: str = "gpt-4o-mini",
         base_url: str | None = None,
+        temperature: float = 0.0,
         timeout_seconds: float = 45.0,
         max_attempts: int = 3,
         retry_min_wait: float = 1.0,
@@ -44,6 +45,7 @@ class OpenAIQualifier(BaseLLMQualifier):
         client: AsyncOpenAI | None = None,
     ) -> None:
         self.model_name = model
+        self._temperature = temperature
         self._system_prompt = build_system_prompt(profile)
         self._max_attempts = max_attempts
         self._retry_min_wait = retry_min_wait
@@ -97,7 +99,7 @@ class OpenAIQualifier(BaseLLMQualifier):
             with attempt:
                 completion = await parse_fn(
                     model=self.model_name,
-                    temperature=0.2,
+                    temperature=self._temperature,
                     messages=[
                         {"role": "system", "content": self._system_prompt},
                         {"role": "user", "content": user_prompt},

@@ -252,3 +252,67 @@ def test_remoteok_rejects_irrelevant_roles_and_non_ai_devops() -> None:
     stale_result = pre_filter.evaluate(stale_ai, now=NOW)
     assert stale_result.passed is False
     assert stale_result.reason == "stale_post_exceeds_freshness_window"
+
+
+def test_rejects_child_reply_self_promo_onsite_and_non_ai_hn_roles() -> None:
+    pre_filter = PreFilter(freshness_hours=72)
+
+    applied_reply = _make_post(
+        title="Hello. I applied for the role.",
+        body="I am currently working on implementing goal delegation for AI agents.",
+        source_channel="Ask HN: Who is hiring? (December 2026)",
+    )
+    assert pre_filter.evaluate(applied_reply, now=NOW).reason == "supply_side_for_hire"
+
+    check_out = _make_post(
+        title="Check out my AI agent portfolio",
+        body="I built LLM automation workflows and am looking for feedback.",
+        source_channel="Ask HN: Who is hiring? (December 2026)",
+    )
+    assert pre_filter.evaluate(check_out, now=NOW).reason == "supply_side_for_hire"
+
+    onsite_sysops = _make_post(
+        title="Bitonic | Sysops Engineer | ONSITE (hybrid) in Amsterdam",
+        body="Maintain internal IT and automation tooling.",
+        source_channel="Ask HN: Who is hiring? (December 2026)",
+    )
+    assert pre_filter.evaluate(onsite_sysops, now=NOW).reason == "onsite_only_role"
+
+    onsite_mech = _make_post(
+        title="LettrLabs | Staff Mechanical Design Engineer | Marina del Rey, CA | ONSITE",
+        body="Mechanical robotics and factory automation.",
+        source_channel="Ask HN: Who is hiring? (December 2026)",
+    )
+    assert pre_filter.evaluate(onsite_mech, now=NOW).reason == "onsite_only_role"
+
+    remote_devops = _make_post(
+        title="Braid Technologies | DevOps Engineer | REMOTE (US only)",
+        body="Manage AWS infrastructure and CI/CD automation.",
+        source_channel="Ask HN: Who is hiring? (December 2026)",
+    )
+    assert pre_filter.evaluate(remote_devops, now=NOW).reason == "irrelevant_non_ai_role"
+
+    remote_tester = _make_post(
+        title="Straitly | Paid Market Research Tester | REMOTE (US/Canada)",
+        body="Freelance testing of AI products and survey workflows.",
+        source_channel="Ask HN: Freelancer? Seeking freelancer? (December 2026)",
+    )
+    assert pre_filter.evaluate(remote_tester, now=NOW).reason == "irrelevant_non_ai_role"
+
+
+def test_accepts_hybrid_with_remote_and_startup_ai_automation_role() -> None:
+    pre_filter = PreFilter(freshness_hours=72)
+
+    docsdocs = _make_post(
+        title="DocsDocs Technologies | Software Engineer (AI / Automation) | REMOTE",
+        body="Automate manual insurance billing workflows using LLMs and Python.",
+        source_channel="Ask HN: Who is hiring? (December 2026)",
+    )
+    assert pre_filter.evaluate(docsdocs, now=NOW).passed is True
+
+    hybrid_remote = _make_post(
+        title="Acme | ONSITE or REMOTE | AI Automation Engineer",
+        body="Build n8n and RAG pipelines for operations.",
+        source_channel="Ask HN: Who is hiring? (December 2026)",
+    )
+    assert pre_filter.evaluate(hybrid_remote, now=NOW).passed is True

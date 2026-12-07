@@ -31,7 +31,7 @@ class MockLLMQualifier(BaseLLMQualifier):
         self._profile = profile
 
     async def qualify(self, post: RawPost) -> LeadQualification:
-        """Score a post deterministically and draft a tailored Robomate B2B pitch."""
+        """Score a post deterministically and draft a pitch only when score >= 6."""
         text = post.full_text
         has_strong_ai = bool(_STRONG_AI_RE.search(text))
         has_automation = bool(_AUTOMATION_RE.search(text))
@@ -40,16 +40,18 @@ class MockLLMQualifier(BaseLLMQualifier):
             post.source == "remoteok" or "who is hiring" in (post.source_channel or "").lower()
         )
 
-        if has_strong_ai and has_automation and (has_urgency or is_job_board):
+        if has_strong_ai and has_automation and has_urgency and not is_job_board:
             score = 9
-        elif has_strong_ai and (has_automation or has_urgency or is_job_board):
+        elif (has_strong_ai or has_automation) and has_urgency and not is_job_board:
             score = 8
-        elif has_automation and (has_urgency or is_job_board):
+        elif has_strong_ai and has_automation and is_job_board:
             score = 7
-        elif has_strong_ai or has_automation:
+        elif (has_strong_ai or has_automation) and is_job_board:
             score = 6
+        elif has_strong_ai or has_automation:
+            score = 5
         else:
-            score = 4
+            score = 3
 
         meta = post.raw_metadata or {}
         salary_min = meta.get("salary_min")
@@ -67,31 +69,35 @@ class MockLLMQualifier(BaseLLMQualifier):
             budget_stage = "Early scoping / exploratory B2B stage"
 
         company_or_author = post.author or "your team"
+        pitch_draft: str | None = None
+
         if is_job_board:
             role_label = str(meta.get("position") or post.title).strip()
             pain_summary = (
                 f"{company_or_author} is hiring for '{role_label}' to build and scale "
                 "AI/automation capabilities, indicating immediate engineering capacity demand."
             )
-            pitch_draft = (
-                f"Hi {company_or_author} team — saw your opening for {role_label}. "
-                f"At {self._profile.company_name}, we help teams skip 2-3 months of recruiting by "
-                "plugging in a dedicated AI & Python automation squad on a flexible B2B outstaff "
-                "or turnkey delivery model. Happy to share how we've shipped similar LLM and "
-                "workflow pipelines on a 15-minute intro call this week?"
-            )
+            if score >= 6:
+                pitch_draft = (
+                    f"Hi {company_or_author} team — saw your opening for {role_label}. "
+                    f"At {self._profile.company_name}, we help teams skip 2-3 months of "
+                    "recruiting by plugging in a dedicated AI & Python automation squad on a "
+                    "flexible B2B outstaff or turnkey delivery model. Happy to share how we've "
+                    "shipped similar LLM and workflow pipelines on a 15-minute intro call?"
+                )
         else:
             pain_summary = (
                 f"Prospect ({company_or_author}) seeks help building or automating AI/LLM "
                 f"workflows around '{post.title[:90]}'."
             )
-            pitch_draft = (
-                f"Hi {company_or_author} — noticed your post regarding '{post.title[:80]}'. "
-                f"At {self._profile.company_name}, we specialize in production AI agents, RAG "
-                "systems, and Python/n8n workflow automation with fast iterative delivery. "
-                "Would you be open to a quick 15-minute scoping call to map out a concrete "
-                "architecture and timeline?"
-            )
+            if score >= 6:
+                pitch_draft = (
+                    f"Hi {company_or_author} — noticed your post regarding '{post.title[:80]}'. "
+                    f"At {self._profile.company_name}, we specialize in production AI agents, RAG "
+                    "systems, and Python/n8n workflow automation with fast iterative delivery. "
+                    "Would you be open to a quick 15-minute scoping call to map out a concrete "
+                    "architecture and timeline?"
+                )
 
         reasoning = (
             f"Assigned {score}/10 (strong_ai={has_strong_ai}, automation={has_automation}, "

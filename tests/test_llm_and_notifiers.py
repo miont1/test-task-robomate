@@ -74,12 +74,28 @@ async def test_mock_llm_qualifier_frames_outstaff_for_job_boards_and_direct_for_
     remote_res = await qualifier.qualify(remoteok_post)
     hn_res = await qualifier.qualify(ask_hn_post)
 
-    assert remote_res.score >= 8
+    assert remote_res.score == 7
+    assert remote_res.pitch_draft is not None
     assert "outstaff" in remote_res.pitch_draft.lower()
     assert "130000" in remote_res.budget_stage_estimate
 
     assert hn_res.score >= 8
+    assert hn_res.pitch_draft is not None
     assert "15-minute scoping call" in hn_res.pitch_draft
+
+    low_fit_post = RawPost(
+        source="hackernews",
+        source_channel="Ask HN",
+        external_id="303",
+        url="https://news.ycombinator.com/item?id=303",
+        author="curious_user",
+        title="Question about Python list comprehensions",
+        body="Just learning Python syntax and curious how generators work.",
+        published_at=NOW,
+    )
+    low_res = await qualifier.qualify(low_fit_post)
+    assert low_res.score < 6
+    assert low_res.pitch_draft is None
 
 
 async def test_openai_qualifier_injects_profile_and_retries_rate_limit() -> None:
@@ -94,11 +110,13 @@ async def test_openai_qualifier_injects_profile_and_retries_rate_limit() -> None
 
     calls = 0
     captured_messages: list[dict[str, str]] = []
+    captured_temperatures: list[float] = []
 
     async def fake_parse(**kwargs):
         nonlocal calls
         calls += 1
         captured_messages.extend(kwargs["messages"])
+        captured_temperatures.append(kwargs["temperature"])
         if calls == 1:
             req = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
             resp = httpx.Response(429, request=req)
@@ -134,9 +152,31 @@ async def test_openai_qualifier_injects_profile_and_retries_rate_limit() -> None
 
     assert calls == 2
     assert result == expected
+    assert captured_temperatures == [0.0, 0.0]
     system_prompt = captured_messages[0]["content"]
     assert "Robomate" in system_prompt
     assert "B2B outstaffing partner" in system_prompt
+    assert "8-10" in system_prompt
+    assert "6-7" in system_prompt
+    assert "1-3" in system_prompt
+    assert "pitch_draft to null" in system_prompt
+
+
+def test_lead_qualification_schema_handles_null_pitch_and_openai_strict_mode() -> None:
+    from openai.lib._pydantic import to_strict_json_schema
+
+    strict_schema = to_strict_json_schema(LeadQualification)
+    assert strict_schema["additionalProperties"] is False
+    assert "pitch_draft" in strict_schema["required"]
+
+    low = LeadQualification(
+        score=3,
+        pain_summary="Enterprise in-house SysOps role.",
+        budget_stage_estimate="In-house salary",
+        pitch_draft="Should be stripped by validator",
+        qualification_reasoning="Low B2B agency fit.",
+    )
+    assert low.pitch_draft is None
 
 
 def test_build_llm_qualifier_factory() -> None:
@@ -166,6 +206,7 @@ async def test_telegram_notifier_escapes_html_and_retries_503() -> None:
 
     lead = _make_lead()
     lead.title = "Need <script>alert(1)</script> & AI agent"
+    lead.pitch_draft = None
 
     notifier = TelegramNotifier(
         bot_token="123:abc",
@@ -181,6 +222,7 @@ async def test_telegram_notifier_escapes_html_and_retries_503() -> None:
     assert result.success is True
     assert result.external_record_id == "7788"
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in captured_payload["text"]
+    assert "Draft Pitch:" not in captured_payload["text"]
     assert captured_payload["parse_mode"] == "HTML"
 
 

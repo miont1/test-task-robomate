@@ -70,16 +70,17 @@ class TelegramNotifier(BaseNotifier):
         title = html.escape(lead.title[:220])
         pain = html.escape((lead.pain_summary or "N/A")[:600])
         budget = html.escape((lead.budget_stage_estimate or "N/A")[:200])
-        pitch = html.escape((lead.pitch_draft or "N/A")[:1400])
+        pitch = html.escape(lead.pitch_draft[:1400]) if lead.pitch_draft else ""
         url = html.escape(lead.url)
 
+        pitch_section = f"\n\n<b>Draft Pitch:</b>\n<pre>{pitch}</pre>" if pitch else ""
         message = (
             f"<b>Hot Robomate Lead (Score: {score}/10)</b>\n"
             f"<b>Source:</b> {html.escape(lead.source)} | {channel}\n"
             f"<b>Title:</b> {title}\n\n"
             f"<b>Pain / Need:</b> {pain}\n"
-            f"<b>Budget / Stage:</b> {budget}\n\n"
-            f"<b>Draft Pitch:</b>\n<pre>{pitch}</pre>\n\n"
+            f"<b>Budget / Stage:</b> {budget}"
+            f"{pitch_section}\n\n"
             f'<a href="{url}">Open Original Post</a>'
         )
         if len(message) > _TELEGRAM_MAX_MESSAGE_LEN:

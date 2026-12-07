@@ -23,6 +23,25 @@ _SUPPLY_SIDE_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(r"\bi(?:'m|\s+am)\s+a\s+freelance(?:r|\s+\w+)", re.IGNORECASE),
+    re.compile(r"\bi\s+(?:have\s+|just\s+)?applied\b", re.IGNORECASE),
+    re.compile(r"\bcheck\s+out\s+my\b", re.IGNORECASE),
+)
+
+_ONSITE_PATTERN = re.compile(r"\bon-?site\b", re.IGNORECASE)
+_REMOTE_PATTERN = re.compile(r"\bremote\b", re.IGNORECASE)
+
+_HN_NON_AI_ROLE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bsysops\b", re.IGNORECASE),
+    re.compile(r"\bdevops\b|\bsre\b|\bsite\s+reliability\b", re.IGNORECASE),
+    re.compile(r"\bmechanical(?:\s+design)?\s+engineer\b", re.IGNORECASE),
+    re.compile(r"\bmarket\s+research\s+tester\b", re.IGNORECASE),
+    re.compile(r"\bqa\s+lead\b|\bquality\s+assurance\b", re.IGNORECASE),
+    re.compile(r"\baccountant\b|\bgraphic\s+designer\b", re.IGNORECASE),
+)
+
+_HN_EXPLICIT_AI_TITLE_RE = re.compile(
+    r"\b(?:ai|llm|agent|agentic|rag|automation|n8n|openai|claude|langchain)\b",
+    re.IGNORECASE,
 )
 
 _SHOWCASE_TITLE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -247,14 +266,31 @@ class PreFilter:
                 reason="insufficient_content",
             )
 
+        opening_text = f"{post.title}\n{post.body[:280]}".strip()
+        if _ONSITE_PATTERN.search(opening_text) and not _REMOTE_PATTERN.search(opening_text):
+            return PreFilterResult(
+                passed=False,
+                reason="onsite_only_role",
+            )
+
         if post.source == "remoteok":
             return self._evaluate_remoteok(post)
 
-        opening_text = f"{post.title}\n{post.body[:280]}".strip()
         if any(pattern.search(opening_text) for pattern in _SUPPLY_SIDE_PATTERNS):
             return PreFilterResult(
                 passed=False,
                 reason="supply_side_for_hire",
+            )
+
+        channel = (post.source_channel or "").lower()
+        if (
+            ("who is hiring" in channel or "freelancer" in channel)
+            and any(pattern.search(post.title) for pattern in _HN_NON_AI_ROLE_PATTERNS)
+            and not _HN_EXPLICIT_AI_TITLE_RE.search(post.title)
+        ):
+            return PreFilterResult(
+                passed=False,
+                reason="irrelevant_non_ai_role",
             )
 
         has_explicit_override = any(
@@ -280,7 +316,6 @@ class PreFilter:
         demand_signals = [
             f"demand:{label}" for label, pattern in _DEMAND_PATTERNS if pattern.search(full_text)
         ]
-        channel = (post.source_channel or "").lower()
         if "who is hiring" in channel:
             demand_signals.append("demand:hn_who_is_hiring_thread")
 

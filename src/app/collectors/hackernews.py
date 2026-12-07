@@ -130,7 +130,13 @@ class HackerNewsCollector(BaseCollector):
         thread_title: str,
         since: datetime,
     ) -> RawPost | None:
-        """Normalize a comment from an official Who is Hiring / Freelancer thread."""
+        """Normalize a top-level comment from an official Who is Hiring / Freelancer thread."""
+        story_id = hit.get("story_id")
+        parent_id = hit.get("parent_id")
+        if story_id is not None and parent_id is not None and str(parent_id) != str(story_id):
+            # Ignore nested replies (e.g. candidate "I applied" follow-ups).
+            return None
+
         object_id = str(hit.get("objectID") or "").strip()
         created_at_i = hit.get("created_at_i")
         body = clean_html_text(hit.get("comment_text"))
@@ -175,12 +181,12 @@ class HackerNewsCollector(BaseCollector):
                 client,
                 {
                     "tags": "story,author_whoishiring",
-                    "hitsPerPage": "4",
+                    "hitsPerPage": "6",
                 },
             )
         except httpx.HTTPError as exc:
             logger.warning("Failed to fetch HN whoishiring parent threads: %s", exc)
-            return []
+            threads = []
 
         collected: list[RawPost] = []
         for thread in threads:
@@ -191,20 +197,26 @@ class HackerNewsCollector(BaseCollector):
                 continue
 
             title_lower = thread_title.lower()
-            if "who is hiring" not in title_lower and "freelancer" not in title_lower:
+            if "who wants to be hired" in title_lower:
+                continue
+            is_freelancer_thread = "freelancer" in title_lower
+            if "who is hiring" not in title_lower and not is_freelancer_thread:
                 continue
 
             thread_published = datetime.fromtimestamp(float(created_at_i), tz=UTC)
             if thread_published < thread_cutoff:
                 continue
 
+            hits_limit = (
+                max(self._hits_per_query, 50) if is_freelancer_thread else self._hits_per_query
+            )
             try:
                 comments = await self._query_algolia(
                     client,
                     {
                         "tags": f"comment,story_{story_id}",
                         "numericFilters": f"created_at_i>{since_ts}",
-                        "hitsPerPage": str(self._hits_per_query),
+                        "hitsPerPage": str(hits_limit),
                     },
                 )
             except httpx.HTTPError as exc:
@@ -224,6 +236,30 @@ class HackerNewsCollector(BaseCollector):
                 )
                 if parsed is not None:
                     collected.append(parsed)
+
+        # Targeted fallback query to capture direct SEEKING FREELANCER comments across HN.
+        try:
+            freelancer_hits = await self._query_algolia(
+                client,
+                {
+                    "query": "SEEKING FREELANCER",
+                    "tags": "comment",
+                    "numericFilters": f"created_at_i>{since_ts}",
+                    "hitsPerPage": str(self._hits_per_query),
+                },
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("Failed targeted HN SEEKING FREELANCER search: %s", exc)
+            freelancer_hits = []
+
+        for comment in freelancer_hits:
+            parsed = self._parse_comment_hit(
+                comment,
+                thread_title="Ask HN: Freelancer? Seeking freelancer?",
+                since=since,
+            )
+            if parsed is not None:
+                collected.append(parsed)
 
         return collected
 

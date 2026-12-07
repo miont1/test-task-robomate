@@ -70,7 +70,12 @@ async def test_hackernews_collector_queries_and_hiring_threads() -> None:
                         },
                         {
                             "objectID": "999002",
-                            "title": "Ask HN: Unrelated monthly poll",
+                            "title": "Ask HN: Who wants to be hired? (December 2026)",
+                            "created_at_i": thread_ts,
+                        },
+                        {
+                            "objectID": "999003",
+                            "title": "Ask HN: Who is hiring? (December 2026)",
                             "created_at_i": thread_ts,
                         },
                     ]
@@ -92,7 +97,57 @@ async def test_hackernews_collector_queries_and_hiring_threads() -> None:
                             "created_at_i": fresh_ts,
                             "story_id": 999001,
                             "parent_id": 999001,
+                        },
+                        {
+                            "objectID": "hn_child_reply",
+                            "author": "candidate_1",
+                            "comment_text": "Hello. I applied for the role!",
+                            "created_at_i": fresh_ts,
+                            "story_id": 999001,
+                            "parent_id": 888777,
+                        },
+                    ]
+                },
+            )
+
+        if tags == "comment,story_999003":
+            return httpx.Response(
+                200,
+                json={
+                    "hits": [
+                        {
+                            "objectID": "hn_hiring_1",
+                            "author": "startup_cto",
+                            "comment_text": "DocsDocs | AI Automation Engineer | REMOTE",
+                            "created_at_i": fresh_ts,
+                            "story_id": 999003,
+                            "parent_id": 999003,
                         }
+                    ]
+                },
+            )
+
+        if tags == "comment" and params.get("query") == "SEEKING FREELANCER":
+            return httpx.Response(
+                200,
+                json={
+                    "hits": [
+                        {
+                            "objectID": "hn_comment_1",  # Duplicate of thread hit
+                            "author": "vp_eng",
+                            "comment_text": "Acme | Remote | SEEKING FREELANCER",
+                            "created_at_i": fresh_ts,
+                            "story_id": 999001,
+                            "parent_id": 999001,
+                        },
+                        {
+                            "objectID": "hn_freelance_extra",
+                            "author": "ops_lead",
+                            "comment_text": "SEEKING FREELANCER | Build FastAPI RAG bot",
+                            "created_at_i": fresh_ts,
+                            "story_id": 999001,
+                            "parent_id": 999001,
+                        },
                     ]
                 },
             )
@@ -111,7 +166,12 @@ async def test_hackernews_collector_queries_and_hiring_threads() -> None:
         posts = await collector.fetch_posts(client, since=SINCE)
 
     assert story_attempts == 2
-    assert [p.external_id for p in posts] == ["hn_story_1", "hn_comment_1"]
+    assert [p.external_id for p in posts] == [
+        "hn_story_1",
+        "hn_comment_1",
+        "hn_hiring_1",
+        "hn_freelance_extra",
+    ]
     assert posts[0].source_channel == "Ask HN"
     assert posts[0].body == "We need help automating\nour support & CRM."
     assert posts[1].title == "Acme | Remote | SEEKING FREELANCER"
