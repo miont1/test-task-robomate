@@ -1,0 +1,15 @@
+.git
+.gitignore
+.venv
+.env
+TASKS.md
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+*.db
+*.sqlite*
+.vscode
+.idea
+tests
