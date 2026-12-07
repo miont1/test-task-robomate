@@ -9,18 +9,25 @@ The service runs on a schedule (and on demand via API/UI), ingests B2B demand si
 ## System Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
     subgraph Sources ["1. Ingestion - BaseCollector"]
-        HN["HackerNewsCollector - Algolia Stories and Hiring/Freelancer Threads"]
-        RO["RemoteOKCollector - Keyless JSON API with Custom User-Agent"]
+        direction LR
+        HN["HackerNewsCollector<br/>Algolia Stories & Hiring/Freelancer"]
+        RO["RemoteOKCollector<br/>Keyless JSON API + User-Agent"]
     end
 
     subgraph Pipeline ["2. Autonomous Pipeline - APScheduler 30m or Manual"]
-        PS["PipelineService - asyncio.Lock Overlap Guard"]
-        DEDUP["DB Deduplication - unique source and external_id"]
+        direction TB
+        PS["PipelineService - asyncio.Lock Guard"]
+        DEDUP["DB Deduplication - unique source + external_id"]
         PF["PreFilter Engine - Freshness, For Hire, Onsite, Role Rules"]
         CAP["Budget Guardrail - MAX_POSTS_PER_RUN=25"]
         LLM["BaseLLMQualifier - OpenAI Structured Outputs or MockLLM"]
+
+        PS --> DEDUP
+        DEDUP --> PF
+        PF -->|Candidates| CAP
+        CAP --> LLM
     end
 
     subgraph Storage ["3. Persistence - PostgreSQL 16 and Alembic"]
@@ -28,23 +35,21 @@ flowchart LR
     end
 
     subgraph Delivery ["4. Hot Lead Alerts - score >= 7"]
-        TG["TelegramNotifier - Bot API HTML with tenacity"]
-        AT["AirtableNotifier - 5 RPS/Base and 50 RPS/PAT Limiter"]
+        direction LR
+        TG["TelegramNotifier<br/>Bot API HTML + tenacity"]
+        AT["AirtableNotifier<br/>5 RPS/Base & 50 RPS/PAT Limiter"]
     end
 
     subgraph Interface ["5. Mini-CRM and API - FastAPI"]
-        API["FastAPI REST API - leads, stats, runs, pipeline"]
-        SPA["Vanilla JS and Tailwind SPA - Filter, Copy Pitch, CRM Status"]
+        direction LR
+        API["FastAPI REST API<br/>leads, stats, runs, pipeline"]
+        SPA["Vanilla JS + Tailwind SPA<br/>Filter, Copy Pitch, CRM Status"]
     end
 
     HN --> PS
     RO --> PS
-    PS --> DEDUP
     DEDUP --> DB
-    DEDUP --> PF
     PF -->|Noise| DB
-    PF -->|Candidates| CAP
-    CAP --> LLM
     LLM --> DB
     DB --> TG
     DB --> AT
