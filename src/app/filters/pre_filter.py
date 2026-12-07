@@ -187,14 +187,24 @@ class PreFilterResult(BaseModel):
 class PreFilter:
     """Fast rule engine filtering stale, supply-side, and off-topic posts before LLM calls."""
 
-    def __init__(self, *, freshness_hours: int = 72, min_text_length: int = 30) -> None:
+    def __init__(
+        self,
+        *,
+        freshness_hours: int = 168,
+        hn_freelancer_freshness_hours: int = 336,
+        min_text_length: int = 30,
+    ) -> None:
         self.freshness_hours = freshness_hours
+        self.hn_freelancer_freshness_hours = hn_freelancer_freshness_hours
         self.min_text_length = min_text_length
 
     @classmethod
     def from_settings(cls, settings: Settings) -> PreFilter:
         """Build a PreFilter configured from application settings."""
-        return cls(freshness_hours=settings.freshness_hours)
+        return cls(
+            freshness_hours=settings.freshness_hours,
+            hn_freelancer_freshness_hours=settings.hn_freelancer_freshness_hours,
+        )
 
     def _evaluate_remoteok(self, post: RawPost) -> PreFilterResult:
         """Filter RemoteOK listings by AI, LLM, Python backend, scraping, or automation fit."""
@@ -252,7 +262,13 @@ class PreFilter:
         else:
             current_time = current_time.astimezone(UTC)
 
-        cutoff = current_time - timedelta(hours=self.freshness_hours)
+        channel = (post.source_channel or "").lower()
+        effective_hours = (
+            max(self.freshness_hours, self.hn_freelancer_freshness_hours)
+            if post.source == "hackernews" and "freelancer" in channel
+            else self.freshness_hours
+        )
+        cutoff = current_time - timedelta(hours=effective_hours)
         if post.published_at < cutoff:
             return PreFilterResult(
                 passed=False,
@@ -282,7 +298,6 @@ class PreFilter:
                 reason="supply_side_for_hire",
             )
 
-        channel = (post.source_channel or "").lower()
         if (
             ("who is hiring" in channel or "freelancer" in channel)
             and any(pattern.search(post.title) for pattern in _HN_NON_AI_ROLE_PATTERNS)

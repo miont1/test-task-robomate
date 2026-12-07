@@ -157,7 +157,8 @@ async def test_openai_qualifier_injects_profile_and_retries_rate_limit() -> None
     assert "Robomate" in system_prompt
     assert "B2B outstaffing partner" in system_prompt
     assert "8-10" in system_prompt
-    assert "6-7" in system_prompt
+    assert "Assign 7" in system_prompt
+    assert "4-6" in system_prompt
     assert "1-3" in system_prompt
     assert "pitch_draft to null" in system_prompt
 

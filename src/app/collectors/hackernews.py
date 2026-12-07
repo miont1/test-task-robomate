@@ -34,6 +34,8 @@ class HackerNewsCollector(BaseCollector):
         queries: list[str],
         hits_per_query: int = 25,
         include_hiring_threads: bool = True,
+        freshness_hours: int = 168,
+        freelancer_freshness_hours: int = 336,
         max_attempts: int = 3,
         retry_min_wait: float = 1.0,
         retry_max_wait: float = 8.0,
@@ -41,6 +43,8 @@ class HackerNewsCollector(BaseCollector):
         self._queries = [query.strip() for query in queries if query.strip()]
         self._hits_per_query = hits_per_query
         self._include_hiring_threads = include_hiring_threads
+        self._freshness_hours = freshness_hours
+        self._freelancer_freshness_hours = freelancer_freshness_hours
         self._max_attempts = max_attempts
         self._retry_min_wait = retry_min_wait
         self._retry_max_wait = retry_max_wait
@@ -52,6 +56,8 @@ class HackerNewsCollector(BaseCollector):
             queries=settings.hn_queries,
             hits_per_query=settings.hn_hits_per_query,
             include_hiring_threads=settings.hn_include_hiring_threads,
+            freshness_hours=settings.freshness_hours,
+            freelancer_freshness_hours=settings.hn_freelancer_freshness_hours,
         )
 
     async def _query_algolia(
@@ -173,6 +179,8 @@ class HackerNewsCollector(BaseCollector):
         *,
         since: datetime,
         since_ts: int,
+        freelancer_since: datetime,
+        freelancer_since_ts: int,
     ) -> list[RawPost]:
         """Discover recent Who is Hiring / Freelancer threads and pull fresh comments."""
         thread_cutoff = since - timedelta(days=35)
@@ -207,6 +215,8 @@ class HackerNewsCollector(BaseCollector):
             if thread_published < thread_cutoff:
                 continue
 
+            effective_since = freelancer_since if is_freelancer_thread else since
+            effective_since_ts = freelancer_since_ts if is_freelancer_thread else since_ts
             hits_limit = (
                 max(self._hits_per_query, 50) if is_freelancer_thread else self._hits_per_query
             )
@@ -215,7 +225,7 @@ class HackerNewsCollector(BaseCollector):
                     client,
                     {
                         "tags": f"comment,story_{story_id}",
-                        "numericFilters": f"created_at_i>{since_ts}",
+                        "numericFilters": f"created_at_i>{effective_since_ts}",
                         "hitsPerPage": str(hits_limit),
                     },
                 )
@@ -232,7 +242,7 @@ class HackerNewsCollector(BaseCollector):
                 parsed = self._parse_comment_hit(
                     comment,
                     thread_title=thread_title,
-                    since=since,
+                    since=effective_since,
                 )
                 if parsed is not None:
                     collected.append(parsed)
@@ -244,7 +254,7 @@ class HackerNewsCollector(BaseCollector):
                 {
                     "query": "SEEKING FREELANCER",
                     "tags": "comment",
-                    "numericFilters": f"created_at_i>{since_ts}",
+                    "numericFilters": f"created_at_i>{freelancer_since_ts}",
                     "hitsPerPage": str(self._hits_per_query),
                 },
             )
@@ -256,7 +266,7 @@ class HackerNewsCollector(BaseCollector):
             parsed = self._parse_comment_hit(
                 comment,
                 thread_title="Ask HN: Freelancer? Seeking freelancer?",
-                since=since,
+                since=freelancer_since,
             )
             if parsed is not None:
                 collected.append(parsed)
@@ -272,6 +282,9 @@ class HackerNewsCollector(BaseCollector):
         """Collect recent HN stories and hiring comments with cross-query deduplication."""
         since_utc = since.replace(tzinfo=UTC) if since.tzinfo is None else since.astimezone(UTC)
         since_ts = int(since_utc.timestamp())
+        extra_freelancer_hours = max(0, self._freelancer_freshness_hours - self._freshness_hours)
+        freelancer_since = since_utc - timedelta(hours=extra_freelancer_hours)
+        freelancer_since_ts = int(freelancer_since.timestamp())
 
         seen_ids: set[str] = set()
         posts: list[RawPost] = []
@@ -303,6 +316,8 @@ class HackerNewsCollector(BaseCollector):
                 client,
                 since=since_utc,
                 since_ts=since_ts,
+                freelancer_since=freelancer_since,
+                freelancer_since_ts=freelancer_since_ts,
             )
             for post in thread_posts:
                 if post.external_id in seen_ids:

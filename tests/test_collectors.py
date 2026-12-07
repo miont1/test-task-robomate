@@ -16,13 +16,15 @@ from app.collectors import (
 from app.core.config import Settings
 
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
-SINCE = NOW - timedelta(hours=72)
+SINCE = NOW - timedelta(hours=168)
 
 
 async def test_hackernews_collector_queries_and_hiring_threads() -> None:
     fresh_ts = int((NOW - timedelta(hours=3)).timestamp())
+    ten_days_ago_ts = int((NOW - timedelta(days=10)).timestamp())
+    fifteen_days_ago_ts = int((NOW - timedelta(days=15)).timestamp())
     thread_ts = int((NOW - timedelta(days=5)).timestamp())
-    stale_ts = int((NOW - timedelta(hours=90)).timestamp())
+    stale_ts = int((NOW - timedelta(hours=180)).timestamp())
     story_attempts = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -94,7 +96,15 @@ async def test_hackernews_collector_queries_and_hiring_threads() -> None:
                                 "Acme | Remote | SEEKING FREELANCER<p>"
                                 "Building an AI agent &amp; RAG pipeline with n8n."
                             ),
-                            "created_at_i": fresh_ts,
+                            "created_at_i": ten_days_ago_ts,
+                            "story_id": 999001,
+                            "parent_id": 999001,
+                        },
+                        {
+                            "objectID": "hn_comment_too_old",
+                            "author": "old_poster",
+                            "comment_text": "OldCo | SEEKING FREELANCER | 15 days ago",
+                            "created_at_i": fifteen_days_ago_ts,
                             "story_id": 999001,
                             "parent_id": 999001,
                         },
@@ -185,7 +195,7 @@ async def test_remoteok_collector_skips_disclaimer_parses_html_and_respects_fres
     captured_user_agents: list[str] = []
     fresh_epoch = int((NOW - timedelta(hours=6)).timestamp())
     fresh_iso = (NOW - timedelta(hours=12)).isoformat()
-    stale_epoch = int((NOW - timedelta(hours=80)).timestamp())
+    stale_epoch = int((NOW - timedelta(hours=180)).timestamp())
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured_user_agents.append(request.headers.get("user-agent", ""))

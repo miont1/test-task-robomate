@@ -46,7 +46,8 @@ class Settings(BaseSettings):
     # Pipeline & Scheduler
     scrape_interval_minutes: int = Field(default=30, ge=1)
     run_scrape_on_startup: bool = False
-    freshness_hours: int = Field(default=72, ge=1)
+    freshness_hours: int = Field(default=168, ge=1)
+    hn_freelancer_freshness_hours: int = Field(default=336, ge=1)
     # Caps the number of posts sent to the LLM after DB deduplication and PreFilter.
     max_posts_per_run: int = Field(default=25, ge=1, le=500)
     hot_lead_score_threshold: int = Field(default=7, ge=1, le=10)

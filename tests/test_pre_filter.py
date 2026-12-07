@@ -316,3 +316,45 @@ def test_accepts_hybrid_with_remote_and_startup_ai_automation_role() -> None:
         source_channel="Ask HN: Who is hiring? (December 2026)",
     )
     assert pre_filter.evaluate(hybrid_remote, now=NOW).passed is True
+
+
+def test_freshness_windows_168h_default_and_336h_hn_freelancer() -> None:
+    pre_filter = PreFilter(freshness_hours=168, hn_freelancer_freshness_hours=336)
+
+    five_day_story = _make_post(
+        title="Ask HN: Looking for agency to build RAG chatbot",
+        body="Need help automating customer support with OpenAI.",
+        hours_ago=120,
+        source_channel="Ask HN",
+    )
+    assert pre_filter.evaluate(five_day_story, now=NOW).passed is True
+
+    eight_day_story = _make_post(
+        title="Ask HN: Looking for agency to build RAG chatbot",
+        body="Need help automating customer support with OpenAI.",
+        hours_ago=192,
+        source_channel="Ask HN",
+    )
+    assert (
+        pre_filter.evaluate(eight_day_story, now=NOW).reason
+        == "stale_post_exceeds_freshness_window"
+    )
+
+    ten_day_freelancer = _make_post(
+        title="Acme | Remote | SEEKING FREELANCER",
+        body="Need an AI agent & n8n automation contractor for a 4-week sprint.",
+        hours_ago=240,
+        source_channel="Ask HN: Freelancer? Seeking freelancer? (December 2026)",
+    )
+    assert pre_filter.evaluate(ten_day_freelancer, now=NOW).passed is True
+
+    fifteen_day_freelancer = _make_post(
+        title="Acme | Remote | SEEKING FREELANCER",
+        body="Need an AI agent & n8n automation contractor for a 4-week sprint.",
+        hours_ago=360,
+        source_channel="Ask HN: Freelancer? Seeking freelancer? (December 2026)",
+    )
+    assert (
+        pre_filter.evaluate(fifteen_day_freelancer, now=NOW).reason
+        == "stale_post_exceeds_freshness_window"
+    )
