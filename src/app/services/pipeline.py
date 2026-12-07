@@ -116,6 +116,7 @@ class PipelineService:
                 stmt = select(Lead.external_id).where(
                     Lead.source == source,
                     Lead.external_id.in_(chunk),
+                    Lead.processing_status != ProcessingStatus.LLM_ERROR,
                 )
                 rows = (await session.execute(stmt)).scalars().all()
                 for ext_id in rows:
@@ -160,6 +161,61 @@ class PipelineService:
             raw_metadata=post.raw_metadata,
             scrape_run_id=scrape_run_id,
         )
+
+    async def _upsert_lead_record(
+        self,
+        session: AsyncSession,
+        post: RawPost,
+        *,
+        processing_status: ProcessingStatus,
+        scrape_run_id: int,
+        filter_reason: str | None = None,
+        score: int | None = None,
+        pain_summary: str | None = None,
+        budget_stage_estimate: str | None = None,
+        pitch_draft: str | None = None,
+        qualification_reasoning: str | None = None,
+        llm_model: str | None = None,
+    ) -> Lead:
+        """Insert a new Lead or update an existing LLM_ERROR row on retry."""
+        existing = (
+            await session.execute(
+                select(Lead).where(
+                    Lead.source == post.source[:50],
+                    Lead.external_id == post.external_id[:255],
+                )
+            )
+        ).scalar_one_or_none()
+
+        if existing is None:
+            lead = self._build_lead_record(
+                post,
+                processing_status=processing_status,
+                scrape_run_id=scrape_run_id,
+                filter_reason=filter_reason,
+                score=score,
+                pain_summary=pain_summary,
+                budget_stage_estimate=budget_stage_estimate,
+                pitch_draft=pitch_draft,
+                qualification_reasoning=qualification_reasoning,
+                llm_model=llm_model,
+            )
+            session.add(lead)
+            return lead
+
+        existing.fetched_at = datetime.now(UTC)
+        existing.processing_status = processing_status
+        existing.filter_reason = filter_reason[:255] if filter_reason else None
+        existing.score = score
+        existing.pain_summary = pain_summary
+        existing.budget_stage_estimate = (
+            budget_stage_estimate[:255] if budget_stage_estimate else None
+        )
+        existing.pitch_draft = pitch_draft
+        existing.qualification_reasoning = qualification_reasoning
+        existing.llm_model = llm_model[:100] if llm_model else None
+        existing.scrape_run_id = scrape_run_id
+        return existing
 
     async def _dispatch_notifications(
         self,
@@ -285,27 +341,28 @@ class PipelineService:
                     try:
                         qualification = await self._llm_qualifier.qualify(post)
                     except Exception as exc:
+                        err_detail = f"{exc} ({exc.__cause__})" if exc.__cause__ else str(exc)
                         logger.warning(
                             "LLM qualification failed for %s/%s: %s",
                             post.source,
                             post.external_id,
-                            exc,
+                            err_detail,
                         )
-                        errors.append(f"llm:{post.source}/{post.external_id}: {exc}")
+                        errors.append(f"llm:{post.source}/{post.external_id}: {err_detail}")
                         async with self._session_factory() as session:
-                            session.add(
-                                self._build_lead_record(
-                                    post,
-                                    processing_status=ProcessingStatus.LLM_ERROR,
-                                    filter_reason=str(exc)[:255],
-                                    scrape_run_id=run_id,
-                                )
+                            await self._upsert_lead_record(
+                                session,
+                                post,
+                                processing_status=ProcessingStatus.LLM_ERROR,
+                                filter_reason=err_detail[:255],
+                                scrape_run_id=run_id,
                             )
                             await session.commit()
                         continue
 
                     async with self._session_factory() as session:
-                        lead = self._build_lead_record(
+                        lead = await self._upsert_lead_record(
+                            session,
                             post,
                             processing_status=ProcessingStatus.QUALIFIED,
                             score=qualification.score,
@@ -316,7 +373,6 @@ class PipelineService:
                             llm_model=self._llm_qualifier.model_name,
                             scrape_run_id=run_id,
                         )
-                        session.add(lead)
                         await session.commit()
                         await session.refresh(lead)
 

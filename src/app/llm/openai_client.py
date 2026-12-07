@@ -19,6 +19,8 @@ from app.schemas.lead import LeadQualification
 
 logger = get_logger(__name__)
 
+_DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+
 _RETRYABLE_OPENAI_ERRORS = (
     openai.APITimeoutError,
     openai.APIConnectionError,
@@ -51,9 +53,12 @@ class OpenAIQualifier(BaseLLMQualifier):
         self._retry_min_wait = retry_min_wait
         self._retry_max_wait = retry_max_wait
         self._owns_client = client is None
+        resolved_base_url = (
+            base_url.strip() if base_url and base_url.strip() else _DEFAULT_OPENAI_BASE_URL
+        )
         self._client = client or AsyncOpenAI(
             api_key=api_key,
-            base_url=base_url,
+            base_url=resolved_base_url,
             timeout=timeout_seconds,
         )
 

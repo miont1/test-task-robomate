@@ -302,6 +302,32 @@ async def test_pipeline_records_llm_error_and_continues(
             "good_2": ProcessingStatus.QUALIFIED,
         }
 
+    # Recover LLM and re-run: bad_1 must be retried and updated in place without duplicates.
+    qualifier._fail_ids.clear()
+    async with httpx.AsyncClient() as client:
+        service_retry = PipelineService(
+            settings=settings,
+            session_factory=session_factory,
+            http_client=client,
+            collectors=[_StubCollector(posts)],
+            pre_filter=PreFilter.from_settings(settings),
+            llm_qualifier=qualifier,
+            notifiers=[],
+        )
+        run2 = await service_retry.run()
+
+    assert run2.new_posts_count == 1
+    assert run2.qualified_count == 1
+    assert run2.error_count == 0
+
+    async with session_factory() as session:
+        rows = (await session.execute(select(Lead).order_by(Lead.external_id))).scalars().all()
+        assert len(rows) == 2
+        assert {row.external_id: row.processing_status for row in rows} == {
+            "bad_1": ProcessingStatus.QUALIFIED,
+            "good_2": ProcessingStatus.QUALIFIED,
+        }
+
 
 async def test_pipeline_rejects_overlapping_run(
     session_factory: async_sessionmaker[AsyncSession],

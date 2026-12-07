@@ -189,6 +189,19 @@ def test_build_llm_qualifier_factory() -> None:
         build_llm_qualifier(missing_key_settings, profile=profile)
 
 
+async def test_openai_qualifier_ignores_empty_env_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    profile = load_company_profile("config/company_profile.yaml")
+    settings = Settings(llm_provider="openai", openai_api_key="sk-test", openai_base_url="")
+
+    qualifier = build_llm_qualifier(settings, profile=profile)
+    assert isinstance(qualifier, OpenAIQualifier)
+    assert str(qualifier._client.base_url).startswith("https://api.openai.com/v1")
+    await qualifier.close()
+
+
 async def test_telegram_notifier_escapes_html_and_retries_503() -> None:
     attempts = 0
     captured_payload: dict = {}
