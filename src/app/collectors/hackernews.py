@@ -1,0 +1,281 @@
+"""Hacker News Algolia API collector for Ask HN, stories, and hiring threads."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any, ClassVar
+
+import httpx
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
+
+from app.collectors.base import (
+    BaseCollector,
+    RawPost,
+    clean_html_text,
+    is_retryable_http_error,
+    register_collector,
+)
+from app.core.config import Settings
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
+_ALGOLIA_SEARCH_BY_DATE_URL = "https://hn.algolia.com/api/v1/search_by_date"
+
+
+class HackerNewsCollector(BaseCollector):
+    """Fetch recent HN Ask/Story queries and Who Is Hiring/Freelancer thread comments."""
+
+    source_name: ClassVar[str] = "hackernews"
+
+    def __init__(
+        self,
+        *,
+        queries: list[str],
+        hits_per_query: int = 25,
+        include_hiring_threads: bool = True,
+        max_attempts: int = 3,
+        retry_min_wait: float = 1.0,
+        retry_max_wait: float = 8.0,
+    ) -> None:
+        self._queries = [query.strip() for query in queries if query.strip()]
+        self._hits_per_query = hits_per_query
+        self._include_hiring_threads = include_hiring_threads
+        self._max_attempts = max_attempts
+        self._retry_min_wait = retry_min_wait
+        self._retry_max_wait = retry_max_wait
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> HackerNewsCollector:
+        """Build a HackerNewsCollector from application settings."""
+        return cls(
+            queries=settings.hn_queries,
+            hits_per_query=settings.hn_hits_per_query,
+            include_hiring_threads=settings.hn_include_hiring_threads,
+        )
+
+    async def _query_algolia(
+        self,
+        client: httpx.AsyncClient,
+        params: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        """Execute an Algolia search_by_date query with transient retry handling."""
+        async for attempt in AsyncRetrying(
+            stop=stop_after_attempt(self._max_attempts),
+            wait=wait_exponential(
+                multiplier=1,
+                min=self._retry_min_wait,
+                max=self._retry_max_wait,
+            ),
+            retry=retry_if_exception(is_retryable_http_error),
+            reraise=True,
+        ):
+            with attempt:
+                response = await client.get(
+                    _ALGOLIA_SEARCH_BY_DATE_URL,
+                    params=params,
+                    headers={"Accept": "application/json"},
+                )
+                response.raise_for_status()
+                payload = response.json()
+                hits = payload.get("hits", []) if isinstance(payload, dict) else []
+                return [hit for hit in hits if isinstance(hit, dict)]
+        return []
+
+    def _parse_story_hit(
+        self,
+        hit: dict[str, Any],
+        *,
+        query: str,
+        since: datetime,
+    ) -> RawPost | None:
+        """Normalize a story or Ask HN Algolia hit."""
+        object_id = str(hit.get("objectID") or "").strip()
+        raw_title = str(hit.get("title") or "").strip()
+        created_at_i = hit.get("created_at_i")
+        if not object_id or not raw_title or not isinstance(created_at_i, (int, float)):
+            return None
+
+        published_at = datetime.fromtimestamp(float(created_at_i), tz=UTC)
+        if published_at < since:
+            return None
+
+        body = clean_html_text(hit.get("story_text"))
+        author = str(hit.get("author") or "").strip() or None
+        is_ask_hn = raw_title.lower().startswith("ask hn")
+        channel = "Ask HN" if is_ask_hn else "HN Story"
+
+        return RawPost(
+            source=self.source_name,
+            source_channel=channel,
+            external_id=object_id,
+            url=f"https://news.ycombinator.com/item?id={object_id}",
+            author=author[:150] if author else None,
+            title=raw_title[:500],
+            body=body,
+            published_at=published_at,
+            raw_metadata={
+                "query": query,
+                "points": hit.get("points"),
+                "num_comments": hit.get("num_comments"),
+                "external_url": hit.get("url"),
+                "tags": hit.get("_tags", []),
+            },
+        )
+
+    def _parse_comment_hit(
+        self,
+        hit: dict[str, Any],
+        *,
+        thread_title: str,
+        since: datetime,
+    ) -> RawPost | None:
+        """Normalize a comment from an official Who is Hiring / Freelancer thread."""
+        object_id = str(hit.get("objectID") or "").strip()
+        created_at_i = hit.get("created_at_i")
+        body = clean_html_text(hit.get("comment_text"))
+        if not object_id or not body or not isinstance(created_at_i, (int, float)):
+            return None
+
+        published_at = datetime.fromtimestamp(float(created_at_i), tz=UTC)
+        if published_at < since:
+            return None
+
+        first_line = next((line for line in body.splitlines() if line.strip()), body)
+        title = first_line[:140].strip()
+        author = str(hit.get("author") or "").strip() or None
+
+        return RawPost(
+            source=self.source_name,
+            source_channel=thread_title[:120],
+            external_id=object_id,
+            url=f"https://news.ycombinator.com/item?id={object_id}",
+            author=author[:150] if author else None,
+            title=title,
+            body=body,
+            published_at=published_at,
+            raw_metadata={
+                "story_id": hit.get("story_id"),
+                "parent_id": hit.get("parent_id"),
+                "thread_title": thread_title,
+            },
+        )
+
+    async def _fetch_hiring_thread_comments(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        since: datetime,
+        since_ts: int,
+    ) -> list[RawPost]:
+        """Discover recent Who is Hiring / Freelancer threads and pull fresh comments."""
+        thread_cutoff = since - timedelta(days=35)
+        try:
+            threads = await self._query_algolia(
+                client,
+                {
+                    "tags": "story,author_whoishiring",
+                    "hitsPerPage": "4",
+                },
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("Failed to fetch HN whoishiring parent threads: %s", exc)
+            return []
+
+        collected: list[RawPost] = []
+        for thread in threads:
+            story_id = str(thread.get("objectID") or "").strip()
+            thread_title = str(thread.get("title") or "").strip()
+            created_at_i = thread.get("created_at_i")
+            if not story_id or not thread_title or not isinstance(created_at_i, (int, float)):
+                continue
+
+            title_lower = thread_title.lower()
+            if "who is hiring" not in title_lower and "freelancer" not in title_lower:
+                continue
+
+            thread_published = datetime.fromtimestamp(float(created_at_i), tz=UTC)
+            if thread_published < thread_cutoff:
+                continue
+
+            try:
+                comments = await self._query_algolia(
+                    client,
+                    {
+                        "tags": f"comment,story_{story_id}",
+                        "numericFilters": f"created_at_i>{since_ts}",
+                        "hitsPerPage": str(self._hits_per_query),
+                    },
+                )
+            except httpx.HTTPError as exc:
+                logger.warning(
+                    "Failed to fetch comments for HN thread %s (%s): %s",
+                    story_id,
+                    thread_title,
+                    exc,
+                )
+                continue
+
+            for comment in comments:
+                parsed = self._parse_comment_hit(
+                    comment,
+                    thread_title=thread_title,
+                    since=since,
+                )
+                if parsed is not None:
+                    collected.append(parsed)
+
+        return collected
+
+    async def fetch_posts(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        since: datetime,
+    ) -> list[RawPost]:
+        """Collect recent HN stories and hiring comments with cross-query deduplication."""
+        since_utc = since.replace(tzinfo=UTC) if since.tzinfo is None else since.astimezone(UTC)
+        since_ts = int(since_utc.timestamp())
+
+        seen_ids: set[str] = set()
+        posts: list[RawPost] = []
+
+        for query in self._queries:
+            try:
+                hits = await self._query_algolia(
+                    client,
+                    {
+                        "query": query,
+                        "tags": "(story,ask_hn)",
+                        "numericFilters": f"created_at_i>{since_ts}",
+                        "hitsPerPage": str(self._hits_per_query),
+                    },
+                )
+            except httpx.HTTPError as exc:
+                logger.warning("HN story search failed for query '%s': %s", query, exc)
+                continue
+
+            for hit in hits:
+                parsed = self._parse_story_hit(hit, query=query, since=since_utc)
+                if parsed is None or parsed.external_id in seen_ids:
+                    continue
+                seen_ids.add(parsed.external_id)
+                posts.append(parsed)
+
+        if self._include_hiring_threads:
+            thread_posts = await self._fetch_hiring_thread_comments(
+                client,
+                since=since_utc,
+                since_ts=since_ts,
+            )
+            for post in thread_posts:
+                if post.external_id in seen_ids:
+                    continue
+                seen_ids.add(post.external_id)
+                posts.append(post)
+
+        logger.info("Hacker News collector fetched %d unique posts.", len(posts))
+        return posts
+
+
+register_collector("hackernews", HackerNewsCollector.from_settings)
