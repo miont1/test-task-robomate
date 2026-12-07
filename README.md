@@ -10,42 +10,46 @@ The service runs on a schedule (and on demand via API/UI), ingests B2B demand si
 
 ```mermaid
 flowchart LR
-    subgraph Sources ["1. Ingestion (BaseCollector)"]
-        HN["HackerNewsCollector<br/>(Algolia Stories + Hiring/Freelancer Threads)"]
-        RO["RemoteOKCollector<br/>(Keyless JSON API + Custom User-Agent)"]
+    subgraph Sources ["1. Ingestion - BaseCollector"]
+        HN["HackerNewsCollector - Algolia Stories and Hiring/Freelancer Threads"]
+        RO["RemoteOKCollector - Keyless JSON API with Custom User-Agent"]
     end
 
-    subgraph Pipeline ["2. Autonomous Pipeline (APScheduler 30m / Manual Trigger)"]
-        PS["PipelineService<br/>(asyncio.Lock Overlap Guard)"]
-        DEDUP["DB Deduplication<br/>UNIQUE(source, external_id)"]
-        PF["PreFilter Engine<br/>(Freshness, [For Hire], Onsite, Role & Demand Rules)"]
-        CAP["Budget Guardrail<br/>MAX_POSTS_PER_RUN=25"]
-        LLM["BaseLLMQualifier<br/>OpenAI Structured Outputs (temp=0) / MockLLM"]
+    subgraph Pipeline ["2. Autonomous Pipeline - APScheduler 30m or Manual"]
+        PS["PipelineService - asyncio.Lock Overlap Guard"]
+        DEDUP["DB Deduplication - unique source and external_id"]
+        PF["PreFilter Engine - Freshness, For Hire, Onsite, Role Rules"]
+        CAP["Budget Guardrail - MAX_POSTS_PER_RUN=25"]
+        LLM["BaseLLMQualifier - OpenAI Structured Outputs or MockLLM"]
     end
 
-    subgraph Storage ["3. Persistence (PostgreSQL 16 + Alembic)"]
-        DB[("PostgreSQL<br/>leads · scrape_runs · notification_logs")]
+    subgraph Storage ["3. Persistence - PostgreSQL 16 and Alembic"]
+        DB[("PostgreSQL - leads, scrape_runs, notification_logs")]
     end
 
-    subgraph Delivery ["4. Hot Lead Alerts (score >= 7)"]
-        TG["TelegramNotifier<br/>(Bot API HTML + tenacity)"]
-        AT["AirtableNotifier<br/>(5 RPS/Base + 50 RPS/PAT Limiter + 429 Retry)"]
+    subgraph Delivery ["4. Hot Lead Alerts - score >= 7"]
+        TG["TelegramNotifier - Bot API HTML with tenacity"]
+        AT["AirtableNotifier - 5 RPS/Base and 50 RPS/PAT Limiter"]
     end
 
-    subgraph Interface ["5. Mini-CRM & API (FastAPI)"]
-        API["FastAPI REST API<br/>(/api/leads, /api/stats, /api/runs, /api/pipeline/run)"]
-        SPA["Vanilla JS + Tailwind CDN SPA<br/>(Filter, Copy Pitch, CRM Status, Run History)"]
+    subgraph Interface ["5. Mini-CRM and API - FastAPI"]
+        API["FastAPI REST API - leads, stats, runs, pipeline"]
+        SPA["Vanilla JS and Tailwind SPA - Filter, Copy Pitch, CRM Status"]
     end
 
     HN --> PS
     RO --> PS
-    PS --> DEDUP --> DB
+    PS --> DEDUP
+    DEDUP --> DB
     DEDUP --> PF
-    PF -- "Noise" --> DB
-    PF -- "Candidates" --> CAP --> LLM --> DB
+    PF -->|Noise| DB
+    PF -->|Candidates| CAP
+    CAP --> LLM
+    LLM --> DB
     DB --> TG
     DB --> AT
-    DB <--> API <--> SPA
+    DB <--> API
+    API <--> SPA
 ```
 
 ---
@@ -55,38 +59,38 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Sched as APScheduler / UI
+    participant Sched as APScheduler or UI
     participant Pipe as PipelineService
     participant DB as PostgreSQL
     participant PF as PreFilter
-    participant LLM as OpenAI / Mock Qualifier
-    participant Alerts as Telegram / Airtable
+    participant LLM as OpenAI or Mock Qualifier
+    participant Alerts as Telegram and Airtable
 
-    Sched->>Pipe: run(trigger=manual|scheduled)
-    Pipe->>DB: Create ScrapeRun(status=running)
-    Pipe->>Pipe: Fetch HackerNews & RemoteOK (168h / 336h HN Freelancer)
-    Pipe->>DB: Batch check (source, external_id)
+    Sched->>Pipe: run manual or scheduled
+    Pipe->>DB: Create ScrapeRun running
+    Pipe->>Pipe: Fetch HackerNews and RemoteOK 168h / 336h
+    Pipe->>DB: Batch check source and external_id
     DB-->>Pipe: Return only unseen posts
     loop Each unseen post
-        Pipe->>PF: evaluate(post)
-        alt Rejected (For Hire / Stale / Onsite / Off-topic)
-            Pipe->>DB: Save Lead(filtered_out, filter_reason) [0 LLM tokens]
+        Pipe->>PF: evaluate post
+        alt Rejected For Hire, Stale, Onsite, Off-topic
+            Pipe->>DB: Save Lead filtered_out - 0 LLM tokens
         else Passed
             Pipe->>Pipe: Queue candidate
         end
     end
-    Note over Pipe: Sort newest-first & slice [:MAX_POSTS_PER_RUN]
+    Note over Pipe: Sort newest-first and slice MAX_POSTS_PER_RUN
     loop Each budgeted candidate
-        Pipe->>LLM: qualify(post) [temperature=0, Pydantic v2]
+        Pipe->>LLM: qualify post with temperature 0
         Note over LLM: Returns pitch_draft=null if score < 6
-        Pipe->>DB: Save Lead(qualified, score, pain, budget, pitch_draft)
+        Pipe->>DB: Save Lead qualified with score, pain, budget, pitch_draft
     end
-    loop Each hot lead (score >= 7)
-        Pipe->>DB: Check notification_logs (idempotency)
-        Pipe->>Alerts: Send formatted alert (Airtable 5 RPS/base + 50 RPS/PAT)
-        Pipe->>DB: Upsert NotificationLog(sent|failed)
+    loop Each hot lead score >= 7
+        Pipe->>DB: Check notification_logs for idempotency
+        Pipe->>Alerts: Send formatted alert with 5 RPS/base and 50 RPS/PAT limits
+        Pipe->>DB: Upsert NotificationLog sent or failed
     end
-    Pipe->>DB: Finalize ScrapeRun(completed, metrics)
+    Pipe->>DB: Finalize ScrapeRun completed with metrics
 ```
 
 ---
