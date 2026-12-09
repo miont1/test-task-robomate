@@ -325,3 +325,37 @@ def test_collector_registry_builds_enabled_and_rejects_unknown() -> None:
     bad_settings = Settings(enabled_collectors=["unknown_board"])
     with pytest.raises(ValueError, match="Unknown collector"):
         build_collectors(bad_settings)
+
+
+async def test_remoteok_collector_handles_overflow_epoch_and_relative_url() -> None:
+    fresh_epoch = int((NOW - timedelta(hours=2)).timestamp())
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json=[
+                {"legal": "Disclaimer"},
+                {
+                    "id": "301",
+                    "epoch": 999999999999999999,
+                    "company": "BrokenDate",
+                    "position": "AI Engineer",
+                    "description": "Invalid epoch",
+                },
+                {
+                    "id": "302",
+                    "epoch": fresh_epoch,
+                    "company": "RelCo",
+                    "position": "AI Agent Engineer",
+                    "description": "Build LLM workflows.",
+                    "url": "/remote-jobs/302-relco",
+                },
+            ],
+        )
+
+    collector = RemoteOKCollector()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        posts = await collector.fetch_posts(client, since=SINCE)
+
+    assert [p.external_id for p in posts] == ["302"]
+    assert posts[0].url == "https://remoteok.com/remote-jobs/302-relco"

@@ -7,24 +7,18 @@ from typing import Any, ClassVar
 from urllib.parse import quote
 
 import httpx
-from tenacity import (
-    AsyncRetrying,
-    RetryCallState,
-    retry_if_exception,
-    stop_after_attempt,
-    wait_exponential,
-)
+from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt
 
-from app.collectors.base import is_retryable_http_error
 from app.core.config import Settings
+from app.core.http import (
+    build_retry_wait,
+    is_retryable_http_error,
+    sanitize_http_error,
+    validate_http_url,
+)
 from app.core.logging import get_logger
 from app.core.rate_limit import AirtableRateLimiter
-from app.notifiers.base import (
-    BaseNotifier,
-    NotificationResult,
-    parse_retry_after_seconds,
-    register_notifier,
-)
+from app.notifiers.base import BaseNotifier, NotificationResult, register_notifier
 from app.schemas.lead import HotLeadPayload
 
 logger = get_logger(__name__)
@@ -38,7 +32,7 @@ def get_shared_airtable_limiter(
     base_rps: float = 5.0,
     pat_rps: float = 50.0,
 ) -> AirtableRateLimiter:
-    """Return a shared AirtableRateLimiter keyed by configured RPS thresholds."""
+    """Return a shared loop-safe AirtableRateLimiter keyed by configured RPS thresholds."""
     key = (base_rps, pat_rps)
     limiter = _SHARED_LIMITERS.get(key)
     if limiter is None:
@@ -69,9 +63,10 @@ class AirtableNotifier(BaseNotifier):
         self._api_key = api_key
         self._base_id = base_id
         self._table_name = table_name
-        self._rate_limiter = rate_limiter or get_shared_airtable_limiter(
-            base_rps=base_rps,
-            pat_rps=pat_rps,
+        self._rate_limiter = (
+            rate_limiter
+            if rate_limiter is not None
+            else get_shared_airtable_limiter(base_rps=base_rps, pat_rps=pat_rps)
         )
         self._max_attempts = max_attempts
         self._retry_min_wait = retry_min_wait
@@ -79,14 +74,20 @@ class AirtableNotifier(BaseNotifier):
         self._max_retry_after_seconds = max_retry_after_seconds
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> AirtableNotifier | None:
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        rate_limiter: AirtableRateLimiter | None = None,
+    ) -> AirtableNotifier | None:
         """Return an AirtableNotifier when PAT and Base ID are configured."""
         if not settings.airtable_api_key or not settings.airtable_base_id:
             return None
         return cls(
-            api_key=settings.airtable_api_key,
+            api_key=settings.airtable_api_key.get_secret_value(),
             base_id=settings.airtable_base_id,
             table_name=settings.airtable_table_name,
+            rate_limiter=rate_limiter,
             base_rps=settings.airtable_base_rps,
             pat_rps=settings.airtable_pat_rps,
         )
@@ -109,23 +110,10 @@ class AirtableNotifier(BaseNotifier):
             "Pain Summary": lead.pain_summary or "",
             "Budget Stage": lead.budget_stage_estimate or "",
             "Pitch Draft": lead.pitch_draft or "",
-            "Post URL": lead.url,
+            "Post URL": validate_http_url(lead.url) or "",
             "External ID": lead.external_id,
             "Published At": lead.published_at.isoformat(),
         }
-
-    def _retry_wait(self, retry_state: RetryCallState) -> float:
-        """Respect Airtable Retry-After on HTTP 429; otherwise use exponential backoff."""
-        exc = retry_state.outcome.exception() if retry_state.outcome else None
-        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
-            retry_after = parse_retry_after_seconds(exc.response)
-            if retry_after is not None:
-                return min(retry_after, self._max_retry_after_seconds)
-        return wait_exponential(
-            multiplier=1,
-            min=self._retry_min_wait,
-            max=self._retry_max_wait,
-        )(retry_state)
 
     async def _post_records(
         self,
@@ -138,10 +126,15 @@ class AirtableNotifier(BaseNotifier):
             "Content-Type": "application/json",
         }
         payload = {"records": records, "typecast": True}
+        retry_wait = build_retry_wait(
+            min_wait=self._retry_min_wait,
+            max_wait=self._retry_max_wait,
+            max_retry_after_seconds=self._max_retry_after_seconds,
+        )
 
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(self._max_attempts),
-            wait=self._retry_wait,
+            wait=retry_wait,
             retry=retry_if_exception(is_retryable_http_error),
             reraise=True,
         ):
@@ -172,11 +165,16 @@ class AirtableNotifier(BaseNotifier):
                 external_record_id=record_ids[0] if record_ids else None,
             )
         except httpx.HTTPError as exc:
-            logger.warning("Airtable delivery failed for lead %s: %s", lead.id, exc)
+            safe_error = sanitize_http_error(
+                exc,
+                service_name="Airtable",
+                secrets_to_redact=(self._api_key, self._base_id),
+            )
+            logger.warning("Airtable delivery failed for lead %s: %s", lead.id, safe_error)
             return NotificationResult(
                 channel=self.channel_name,
                 success=False,
-                error_message=str(exc)[:500],
+                error_message=safe_error,
             )
 
     async def send_batch(
@@ -201,13 +199,22 @@ class AirtableNotifier(BaseNotifier):
                         )
                     )
             except httpx.HTTPError as exc:
-                logger.warning("Airtable batch delivery failed (%d records): %s", len(chunk), exc)
+                safe_error = sanitize_http_error(
+                    exc,
+                    service_name="Airtable",
+                    secrets_to_redact=(self._api_key, self._base_id),
+                )
+                logger.warning(
+                    "Airtable batch delivery failed (%d records): %s",
+                    len(chunk),
+                    safe_error,
+                )
                 for _lead in chunk:
                     results.append(
                         NotificationResult(
                             channel=self.channel_name,
                             success=False,
-                            error_message=str(exc)[:500],
+                            error_message=safe_error,
                         )
                     )
         return results

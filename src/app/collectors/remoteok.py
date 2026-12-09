@@ -16,6 +16,7 @@ from app.collectors.base import (
     register_collector,
 )
 from app.core.config import Settings
+from app.core.http import sanitize_http_error, validate_http_url
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -80,11 +81,14 @@ class RemoteOKCollector(BaseCollector):
         """Parse RemoteOK epoch timestamp or ISO date string into timezone-aware UTC."""
         epoch = item.get("epoch")
         if isinstance(epoch, (int, float)):
-            return datetime.fromtimestamp(float(epoch), tz=UTC)
+            try:
+                return datetime.fromtimestamp(float(epoch), tz=UTC)
+            except (ValueError, OverflowError, OSError):
+                return None
         if isinstance(epoch, str) and epoch.strip():
             try:
                 return datetime.fromtimestamp(float(epoch.strip()), tz=UTC)
-            except ValueError:
+            except (ValueError, OverflowError, OSError):
                 pass
 
         raw_date = item.get("date")
@@ -126,9 +130,10 @@ class RemoteOKCollector(BaseCollector):
             else []
         )
 
-        url = str(item.get("url") or item.get("apply_url") or "").strip()
-        if not url:
-            url = f"https://remoteok.com/remote-jobs/{external_id}"
+        raw_url = str(item.get("url") or item.get("apply_url") or "").strip()
+        if raw_url.startswith("/"):
+            raw_url = f"https://remoteok.com{raw_url}"
+        url = validate_http_url(raw_url) or f"https://remoteok.com/remote-jobs/{external_id}"
 
         return RawPost(
             source=self.source_name,
@@ -162,7 +167,10 @@ class RemoteOKCollector(BaseCollector):
         try:
             payload = await self._fetch_feed(client)
         except httpx.HTTPError as exc:
-            logger.warning("RemoteOK feed fetch failed: %s", exc)
+            logger.warning(
+                "RemoteOK feed fetch failed: %s",
+                sanitize_http_error(exc, service_name="RemoteOK"),
+            )
             return []
 
         if len(payload) <= 1:

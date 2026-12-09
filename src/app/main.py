@@ -11,6 +11,7 @@ import httpx
 from fastapi import FastAPI, Request, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import __version__
 from app.api import api_router
@@ -19,10 +20,12 @@ from app.core.config import Settings, get_settings, load_company_profile
 from app.core.exceptions import (
     DatabaseUnavailableError,
     LeadNotFoundError,
+    NotificationChannelUnavailableError,
     PipelineAlreadyRunningError,
     StorageError,
 )
 from app.core.logging import get_logger, setup_logging
+from app.core.rate_limit import AirtableRateLimiter
 from app.db.models import RunTrigger
 from app.db.session import create_engine, create_session_factory
 from app.filters import PreFilter
@@ -72,6 +75,16 @@ def _register_exception_handlers(fastapi_app: FastAPI) -> None:
             content={"detail": str(exc)},
         )
 
+    @fastapi_app.exception_handler(NotificationChannelUnavailableError)
+    async def _notification_unavailable_handler(
+        _request: Request,
+        exc: NotificationChannelUnavailableError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"detail": str(exc)},
+        )
+
 
 def create_app(
     settings: Settings | None = None,
@@ -101,8 +114,14 @@ def create_app(
         )
         pre_filter = PreFilter.from_settings(runtime_settings)
         qualifier = llm_qualifier or build_llm_qualifier(runtime_settings, profile=profile)
+        airtable_limiter = AirtableRateLimiter(
+            base_rps=runtime_settings.airtable_base_rps,
+            pat_rps=runtime_settings.airtable_pat_rps,
+        )
         active_notifiers = (
-            list(notifiers) if notifiers is not None else build_active_notifiers(runtime_settings)
+            list(notifiers)
+            if notifiers is not None
+            else build_active_notifiers(runtime_settings, airtable_rate_limiter=airtable_limiter)
         )
 
         pipeline = PipelineService(
@@ -115,6 +134,11 @@ def create_app(
             notifiers=active_notifiers,
         )
         lead_service = LeadService(session_factory=session_factory)
+
+        try:
+            await pipeline.mark_stale_running_runs_failed()
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning("Could not reconcile stale running scrape runs on startup: %s", exc)
 
         scheduler: SchedulerManager | None = None
         if enable_scheduler:
@@ -176,6 +200,19 @@ def create_app(
         lifespan=lifespan,
     )
     _register_exception_handlers(fastapi_app)
+
+    @fastapi_app.middleware("http")
+    async def _security_headers_middleware(request: Request, call_next: object) -> Response:
+        response: Response = await call_next(request)  # type: ignore[operator]
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
+        )
+        return response
+
     fastapi_app.include_router(api_router)
 
     if _STATIC_DIR.is_dir():

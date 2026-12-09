@@ -260,89 +260,55 @@ class PreFilter:
             matched_signals=[*ai_matches, *tech_matches, "demand:remoteok_job_board"],
         )
 
-    def evaluate(
-        self,
-        post: RawPost,
-        *,
-        now: datetime | None = None,
-    ) -> PreFilterResult:
-        """Evaluate a normalized post against ordered deterministic rules."""
-        current_time = now or datetime.now(UTC)
-        if current_time.tzinfo is None:
-            current_time = current_time.replace(tzinfo=UTC)
-        else:
-            current_time = current_time.astimezone(UTC)
-
+    def _effective_freshness_hours(self, post: RawPost) -> int:
+        """Return the freshness window in hours for the post's source and channel."""
         channel = (post.source_channel or "").lower()
-        effective_hours = (
-            max(self.freshness_hours, self.hn_freelancer_freshness_hours)
-            if post.source == "hackernews" and "freelancer" in channel
-            else self.freshness_hours
-        )
-        cutoff = current_time - timedelta(hours=effective_hours)
-        if post.published_at < cutoff:
-            return PreFilterResult(
-                passed=False,
-                reason="stale_post_exceeds_freshness_window",
-            )
+        if post.source == "hackernews" and "freelancer" in channel:
+            return max(self.freshness_hours, self.hn_freelancer_freshness_hours)
+        return self.freshness_hours
 
-        full_text = post.full_text.strip()
-        if len(full_text) < self.min_text_length:
-            return PreFilterResult(
-                passed=False,
-                reason="insufficient_content",
-            )
-
-        opening_text = f"{post.title}\n{post.body[:280]}".strip()
+    @staticmethod
+    def _check_onsite(opening_text: str) -> PreFilterResult | None:
+        """Reject strictly onsite listings that do not mention remote availability."""
         if _ONSITE_PATTERN.search(opening_text) and not _REMOTE_PATTERN.search(opening_text):
-            return PreFilterResult(
-                passed=False,
-                reason="onsite_only_role",
-            )
+            return PreFilterResult(passed=False, reason="onsite_only_role")
+        return None
 
-        if post.source == "remoteok":
-            return self._evaluate_remoteok(post)
-
+    def _evaluate_general(
+        self, post: RawPost, *, opening_text: str, full_text: str
+    ) -> PreFilterResult:
+        """Apply supply-side, non-AI role, showcase, domain, and B2B demand rules."""
+        channel = (post.source_channel or "").lower()
+        has_explicit_override = any(
+            pattern.search(opening_text) for pattern in _EXPLICIT_DEMAND_OVERRIDE_PATTERNS
+        )
         is_hard_supply = any(pattern.search(opening_text) for pattern in _HARD_SUPPLY_SIDE_PATTERNS)
         has_seeking_external = bool(_SEEKING_FREELANCER_OR_CONTRACTOR_RE.search(opening_text))
-        is_soft_supply = not has_seeking_external and any(
-            pattern.search(opening_text) for pattern in _SOFT_SUPPLY_SIDE_PATTERNS
+        is_soft_supply = (
+            not has_seeking_external
+            and not has_explicit_override
+            and any(pattern.search(opening_text) for pattern in _SOFT_SUPPLY_SIDE_PATTERNS)
         )
         if is_hard_supply or is_soft_supply:
-            return PreFilterResult(
-                passed=False,
-                reason="supply_side_for_hire",
-            )
+            return PreFilterResult(passed=False, reason="supply_side_for_hire")
 
         if (
             ("who is hiring" in channel or "freelancer" in channel)
             and any(pattern.search(post.title) for pattern in _HN_NON_AI_ROLE_PATTERNS)
             and not _HN_EXPLICIT_AI_TITLE_RE.search(post.title)
         ):
-            return PreFilterResult(
-                passed=False,
-                reason="irrelevant_non_ai_role",
-            )
+            return PreFilterResult(passed=False, reason="irrelevant_non_ai_role")
 
-        has_explicit_override = any(
-            pattern.search(opening_text) for pattern in _EXPLICIT_DEMAND_OVERRIDE_PATTERNS
-        )
         if not has_explicit_override and any(
             pattern.search(post.title) for pattern in _SHOWCASE_TITLE_PATTERNS
         ):
-            return PreFilterResult(
-                passed=False,
-                reason="self_promo_or_showcase",
-            )
+            return PreFilterResult(passed=False, reason="self_promo_or_showcase")
 
         matched_signals = [
             f"domain:{label}" for label, pattern in _DOMAIN_PATTERNS if pattern.search(full_text)
         ]
         if not matched_signals:
-            return PreFilterResult(
-                passed=False,
-                reason="off_topic_no_ai_automation_signal",
-            )
+            return PreFilterResult(passed=False, reason="off_topic_no_ai_automation_signal")
 
         demand_signals = [
             f"demand:{label}" for label, pattern in _DEMAND_PATTERNS if pattern.search(full_text)
@@ -362,3 +328,34 @@ class PreFilter:
             reason=None,
             matched_signals=[*matched_signals, *demand_signals],
         )
+
+    def evaluate(
+        self,
+        post: RawPost,
+        *,
+        now: datetime | None = None,
+    ) -> PreFilterResult:
+        """Evaluate a normalized post against ordered deterministic rules."""
+        current_time = now or datetime.now(UTC)
+        if current_time.tzinfo is None:
+            current_time = current_time.replace(tzinfo=UTC)
+        else:
+            current_time = current_time.astimezone(UTC)
+
+        cutoff = current_time - timedelta(hours=self._effective_freshness_hours(post))
+        if post.published_at < cutoff:
+            return PreFilterResult(passed=False, reason="stale_post_exceeds_freshness_window")
+
+        full_text = post.full_text.strip()
+        if len(full_text) < self.min_text_length:
+            return PreFilterResult(passed=False, reason="insufficient_content")
+
+        opening_text = f"{post.title}\n{post.body[:280]}".strip()
+        onsite_rejection = self._check_onsite(opening_text)
+        if onsite_rejection is not None:
+            return onsite_rejection
+
+        if post.source == "remoteok":
+            return self._evaluate_remoteok(post)
+
+        return self._evaluate_general(post, opening_text=opening_text, full_text=full_text)

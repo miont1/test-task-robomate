@@ -17,7 +17,12 @@ COPY alembic ./alembic
 COPY config ./config
 COPY src ./src
 
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev \
+    && groupadd --system app \
+    && useradd --system --gid app --create-home app \
+    && chown -R app:app /app
+
+USER app
 
 EXPOSE 8000
 

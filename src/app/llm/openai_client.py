@@ -76,7 +76,7 @@ class OpenAIQualifier(BaseLLMQualifier):
                 "Set OPENAI_API_KEY or switch to LLM_PROVIDER='mock' for offline demos."
             )
         return cls(
-            api_key=settings.openai_api_key,
+            api_key=settings.openai_api_key.get_secret_value(),
             profile=profile,
             model=settings.openai_model,
             base_url=settings.openai_base_url,

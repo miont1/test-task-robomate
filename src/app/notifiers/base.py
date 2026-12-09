@@ -2,24 +2,19 @@
 
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
-from collections.abc import Callable
-from typing import ClassVar
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, ClassVar
 
 import httpx
-from pydantic import BaseModel
 
 from app.core.config import Settings
-from app.schemas.lead import HotLeadPayload
+from app.core.http import parse_retry_after_seconds
+from app.schemas.lead import HotLeadPayload, NotificationResult
 
-
-class NotificationResult(BaseModel):
-    """Outcome of delivering a hot lead to a single external channel."""
-
-    channel: str
-    success: bool
-    external_record_id: str | None = None
-    error_message: str | None = None
+if TYPE_CHECKING:
+    from app.core.rate_limit import AirtableRateLimiter
 
 
 class BaseNotifier(ABC):
@@ -30,6 +25,14 @@ class BaseNotifier(ABC):
     @abstractmethod
     async def send(self, client: httpx.AsyncClient, lead: HotLeadPayload) -> NotificationResult:
         """Deliver a hot lead to the external channel and return a NotificationResult."""
+
+    async def send_batch(
+        self,
+        client: httpx.AsyncClient,
+        leads: Sequence[HotLeadPayload],
+    ) -> list[NotificationResult]:
+        """Deliver multiple hot leads sequentially by default; channels may override."""
+        return [await self.send(client, lead) for lead in leads]
 
 
 NotifierFactory = Callable[[Settings], BaseNotifier | None]
@@ -49,23 +52,34 @@ def list_registered_notifiers() -> list[str]:
     return sorted(_NOTIFIER_REGISTRY.keys())
 
 
-def build_active_notifiers(settings: Settings) -> list[BaseNotifier]:
+def build_active_notifiers(
+    settings: Settings,
+    *,
+    airtable_rate_limiter: AirtableRateLimiter | None = None,
+) -> list[BaseNotifier]:
     """Instantiate all notifiers whose credentials are configured in settings."""
     notifiers: list[BaseNotifier] = []
     for name in sorted(_NOTIFIER_REGISTRY):
-        instance = _NOTIFIER_REGISTRY[name](settings)
+        factory = _NOTIFIER_REGISTRY[name]
+        if (
+            name == "airtable"
+            and airtable_rate_limiter is not None
+            and "rate_limiter" in inspect.signature(factory).parameters
+        ):
+            instance = factory(settings, rate_limiter=airtable_rate_limiter)  # type: ignore[call-arg]
+        else:
+            instance = factory(settings)
         if instance is not None:
             notifiers.append(instance)
     return notifiers
 
 
-def parse_retry_after_seconds(response: httpx.Response) -> float | None:
-    """Parse a numeric Retry-After header value in seconds when present."""
-    raw = response.headers.get("Retry-After")
-    if not raw:
-        return None
-    try:
-        delay = float(raw.strip())
-    except ValueError:
-        return None
-    return max(0.0, delay)
+__all__ = [
+    "BaseNotifier",
+    "NotificationResult",
+    "NotifierFactory",
+    "build_active_notifiers",
+    "list_registered_notifiers",
+    "parse_retry_after_seconds",
+    "register_notifier",
+]

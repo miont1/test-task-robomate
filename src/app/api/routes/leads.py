@@ -11,7 +11,7 @@ from app.schemas.lead import LeadListResponse, LeadRead, LeadStatusUpdate
 from app.schemas.run import DashboardStats
 from app.services.lead_service import LeadService
 
-router = APIRouter(tags=["leads"])
+router = APIRouter(tags=["leads"], dependencies=[Depends(require_api_key)])
 
 
 @router.get("/leads", response_model=LeadListResponse)
@@ -19,7 +19,7 @@ async def list_leads(
     qualified_only: bool = Query(default=True),
     min_score: int | None = Query(default=None, ge=1, le=10),
     crm_status: CRMStatus | None = Query(default=None),
-    source: str | None = Query(default=None),
+    source: str | None = Query(default=None, max_length=50),
     search: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -49,7 +49,6 @@ async def get_lead(
 @router.patch(
     "/leads/{lead_id}/status",
     response_model=LeadRead,
-    dependencies=[Depends(require_api_key)],
 )
 async def update_lead_status(
     lead_id: int,

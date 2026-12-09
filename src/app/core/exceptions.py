@@ -28,3 +28,7 @@ class DatabaseUnavailableError(AppError):
 
 class StorageError(AppError):
     """Raised when a persistence operation fails unexpectedly."""
+
+
+class NotificationChannelUnavailableError(AppError):
+    """Raised when a requested or active notification channel is not configured."""

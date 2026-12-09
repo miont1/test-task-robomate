@@ -139,3 +139,27 @@ class HotLeadPayload(BaseModel):
     budget_stage_estimate: str | None = None
     pitch_draft: str | None = None
     crm_status: CRMStatus
+
+
+class NotificationResult(BaseModel):
+    """Outcome of delivering a hot lead to a single external channel."""
+
+    channel: str
+    success: bool
+    external_record_id: str | None = None
+    error_message: str | None = None
+
+
+class NotificationTestRequest(BaseModel):
+    """Optional request payload for triggering a manual test notification."""
+
+    lead_id: int | None = Field(default=None, ge=1)
+    channel: str | None = Field(default=None, max_length=50)
+
+
+class NotificationTestResponse(BaseModel):
+    """Summary of a manual test notification dispatch."""
+
+    lead_id: int
+    is_synthetic: bool
+    results: list[NotificationResult]

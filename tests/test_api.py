@@ -172,6 +172,38 @@ async def test_api_end_to_end_crm_and_pipeline_flow(tmp_path: Path) -> None:
             assert stats["by_crm_status"]["new"] == 1
             assert stats["last_run"]["id"] == run_data["id"]
 
+            # Synthetic test notification (empty body)
+            synth_notify = await client.post("/api/notifications/test")
+            assert synth_notify.status_code == 200
+            synth_body = synth_notify.json()
+            assert synth_body["is_synthetic"] is True
+            assert synth_body["lead_id"] == 0
+            assert synth_body["results"][0]["channel"] == "telegram"
+            assert synth_body["results"][0]["success"] is True
+
+            # Existing lead test notification
+            real_notify = await client.post(
+                "/api/notifications/test",
+                json={"lead_id": lead_id, "channel": "telegram"},
+            )
+            assert real_notify.status_code == 200
+            assert real_notify.json()["is_synthetic"] is False
+            assert real_notify.json()["lead_id"] == lead_id
+
+            # Unknown channel -> 400
+            bad_channel = await client.post(
+                "/api/notifications/test",
+                json={"channel": "airtable"},
+            )
+            assert bad_channel.status_code == 400
+
+            # Missing lead -> 404
+            missing_lead_notify = await client.post(
+                "/api/notifications/test",
+                json={"lead_id": 99999},
+            )
+            assert missing_lead_notify.status_code == 404
+
 
 async def test_api_key_protects_mutations_and_scheduler_starts_cleanly(tmp_path: Path) -> None:
     db_url = await _prepare_sqlite_file(tmp_path / "api_auth.db")
@@ -197,6 +229,19 @@ async def test_api_key_protects_mutations_and_scheduler_starts_cleanly(tmp_path:
             assert health.json()["auth_required"] is True
             assert health.json()["scheduler_running"] is True
 
+            # Security headers check on health response
+            assert health.headers["x-content-type-options"] == "nosniff"
+            assert health.headers["x-frame-options"] == "DENY"
+
+            unauth_leads = await client.get("/api/leads")
+            assert unauth_leads.status_code == 401
+
+            unauth_stats = await client.get("/api/stats")
+            assert unauth_stats.status_code == 401
+
+            unauth_runs = await client.get("/api/runs")
+            assert unauth_runs.status_code == 401
+
             unauth_run = await client.post("/api/pipeline/run")
             assert unauth_run.status_code == 401
 
@@ -206,14 +251,32 @@ async def test_api_key_protects_mutations_and_scheduler_starts_cleanly(tmp_path:
             )
             assert wrong_key_run.status_code == 401
 
+            non_ascii_key = await client.get(
+                "/api/leads",
+                headers=[(b"x-api-key", "секрет".encode())],
+            )
+            assert non_ascii_key.status_code == 401
+
+            auth_headers = {"X-API-Key": "robomate-secret-token"}
             auth_run = await client.post(
                 "/api/pipeline/run",
-                headers={"X-API-Key": "robomate-secret-token"},
+                headers=auth_headers,
             )
             assert auth_run.status_code == 200
 
-            leads = (await client.get("/api/leads")).json()["items"]
+            leads_resp = await client.get("/api/leads", headers=auth_headers)
+            assert leads_resp.status_code == 200
+            leads = leads_resp.json()["items"]
             lead_id = leads[0]["id"]
+
+            lead_detail = await client.get(f"/api/leads/{lead_id}", headers=auth_headers)
+            assert lead_detail.status_code == 200
+
+            stats_auth = await client.get("/api/stats", headers=auth_headers)
+            assert stats_auth.status_code == 200
+
+            runs_auth = await client.get("/api/runs", headers=auth_headers)
+            assert runs_auth.status_code == 200
 
             unauth_patch = await client.patch(
                 f"/api/leads/{lead_id}/status",
@@ -223,7 +286,7 @@ async def test_api_key_protects_mutations_and_scheduler_starts_cleanly(tmp_path:
 
             auth_patch = await client.patch(
                 f"/api/leads/{lead_id}/status",
-                headers={"X-API-Key": "robomate-secret-token"},
+                headers=auth_headers,
                 json={"crm_status": "rejected"},
             )
             assert auth_patch.status_code == 200
@@ -231,11 +294,21 @@ async def test_api_key_protects_mutations_and_scheduler_starts_cleanly(tmp_path:
 
             missing_patch = await client.patch(
                 "/api/leads/99999/status",
-                headers={"X-API-Key": "robomate-secret-token"},
+                headers=auth_headers,
                 json={"crm_status": "contacted"},
             )
             assert missing_patch.status_code == 404
             assert "Lead 99999 not found" in missing_patch.json()["detail"]
+
+            unauth_notify = await client.post("/api/notifications/test")
+            assert unauth_notify.status_code == 401
+
+            no_notifiers_resp = await client.post(
+                "/api/notifications/test",
+                headers=auth_headers,
+            )
+            assert no_notifiers_resp.status_code == 400
+            assert "No active notification channels" in no_notifiers_resp.json()["detail"]
 
             # Simulate broken DB path to verify DatabaseUnavailableError -> degraded health.
             app.state.lead_service._session_factory = lambda: (_ for _ in ()).throw(
@@ -245,3 +318,11 @@ async def test_api_key_protects_mutations_and_scheduler_starts_cleanly(tmp_path:
             assert degraded.status_code == 200
             assert degraded.json()["status"] == "degraded"
             assert degraded.json()["database"] == "error"
+
+
+def test_production_mode_requires_api_key() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="API_KEY"):
+        Settings(_env_file=None, app_env="production", api_key=None)

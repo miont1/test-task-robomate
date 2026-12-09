@@ -13,6 +13,7 @@ import httpx
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import Settings
+from app.core.http import is_retryable_http_error
 
 _TAG_BREAK_RE = re.compile(r"(?:<br\s*/?>|</?(?:p|div|li|h[1-6])>)", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -103,11 +104,13 @@ def build_collectors(settings: Settings) -> list[BaseCollector]:
     return collectors
 
 
-def is_retryable_http_error(exc: BaseException) -> bool:
-    """Return True for transient network errors, timeouts, 429, or 5xx responses."""
-    if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError)):
-        return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        status_code = exc.response.status_code
-        return status_code == 429 or status_code >= 500
-    return False
+__all__ = [
+    "BaseCollector",
+    "CollectorFactory",
+    "RawPost",
+    "build_collectors",
+    "clean_html_text",
+    "is_retryable_http_error",
+    "list_registered_collectors",
+    "register_collector",
+]

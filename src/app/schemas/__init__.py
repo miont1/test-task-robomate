@@ -7,6 +7,9 @@ from app.schemas.lead import (
     LeadRead,
     LeadStatusUpdate,
     NotificationLogRead,
+    NotificationResult,
+    NotificationTestRequest,
+    NotificationTestResponse,
 )
 from app.schemas.run import DashboardStats, HealthResponse, ScrapeRunRead
 
@@ -19,5 +22,8 @@ __all__ = [
     "LeadRead",
     "LeadStatusUpdate",
     "NotificationLogRead",
+    "NotificationResult",
+    "NotificationTestRequest",
+    "NotificationTestResponse",
     "ScrapeRunRead",
 ]

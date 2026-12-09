@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Select, func, or_, select, text
+from sqlalchemy import Select, and_, case, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -21,6 +21,11 @@ class LeadService:
 
     def __init__(self, *, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
+
+    @staticmethod
+    def _escape_like(value: str) -> str:
+        """Escape SQL LIKE wildcards so user search terms match literally."""
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     @staticmethod
     def _apply_filters(
@@ -42,13 +47,13 @@ class LeadService:
         if source:
             stmt = stmt.where(Lead.source == source.strip().lower())
         if search and search.strip():
-            term = f"%{search.strip()}%"
+            term = f"%{LeadService._escape_like(search.strip())}%"
             stmt = stmt.where(
                 or_(
-                    Lead.title.ilike(term),
-                    Lead.body.ilike(term),
-                    Lead.pain_summary.ilike(term),
-                    Lead.author.ilike(term),
+                    Lead.title.ilike(term, escape="\\"),
+                    Lead.body.ilike(term, escape="\\"),
+                    Lead.pain_summary.ilike(term, escape="\\"),
+                    Lead.author.ilike(term, escape="\\"),
                 )
             )
         return stmt
@@ -174,38 +179,55 @@ class LeadService:
         """Compute KPI aggregates and fetch the latest scrape run."""
         try:
             async with self._session_factory() as session:
-                total_posts_seen = int(
-                    (await session.execute(select(func.count(Lead.id)))).scalar_one()
-                )
-                qualified_leads = int(
-                    (
-                        await session.execute(
-                            select(func.count(Lead.id)).where(
-                                Lead.processing_status == ProcessingStatus.QUALIFIED
-                            )
+                counts_row = (
+                    await session.execute(
+                        select(
+                            func.count(Lead.id),
+                            func.coalesce(
+                                func.sum(
+                                    case(
+                                        (Lead.processing_status == ProcessingStatus.QUALIFIED, 1),
+                                        else_=0,
+                                    )
+                                ),
+                                0,
+                            ),
+                            func.coalesce(
+                                func.sum(
+                                    case(
+                                        (
+                                            Lead.processing_status == ProcessingStatus.FILTERED_OUT,
+                                            1,
+                                        ),
+                                        else_=0,
+                                    )
+                                ),
+                                0,
+                            ),
+                            func.coalesce(
+                                func.sum(
+                                    case(
+                                        (
+                                            and_(
+                                                Lead.processing_status
+                                                == ProcessingStatus.QUALIFIED,
+                                                Lead.score.is_not(None),
+                                                Lead.score >= hot_threshold,
+                                            ),
+                                            1,
+                                        ),
+                                        else_=0,
+                                    )
+                                ),
+                                0,
+                            ),
                         )
-                    ).scalar_one()
-                )
-                filtered_out_posts = int(
-                    (
-                        await session.execute(
-                            select(func.count(Lead.id)).where(
-                                Lead.processing_status == ProcessingStatus.FILTERED_OUT
-                            )
-                        )
-                    ).scalar_one()
-                )
-                hot_leads = int(
-                    (
-                        await session.execute(
-                            select(func.count(Lead.id)).where(
-                                Lead.processing_status == ProcessingStatus.QUALIFIED,
-                                Lead.score.is_not(None),
-                                Lead.score >= hot_threshold,
-                            )
-                        )
-                    ).scalar_one()
-                )
+                    )
+                ).one()
+                total_posts_seen = int(counts_row[0] or 0)
+                qualified_leads = int(counts_row[1] or 0)
+                filtered_out_posts = int(counts_row[2] or 0)
+                hot_leads = int(counts_row[3] or 0)
 
                 crm_rows = (
                     await session.execute(

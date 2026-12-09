@@ -24,13 +24,21 @@ async def require_api_key(
     request: Request,
     provided_key: str | None = Security(_api_key_header),
 ) -> None:
-    """Validate X-API-Key when API_KEY is configured; otherwise allow open demo access."""
+    """Validate X-API-Key when API_KEY is configured; fail closed in production."""
     settings = get_runtime_settings(request)
-    expected_key = settings.api_key
+    expected_key = settings.api_key.get_secret_value() if settings.api_key else None
     if not expected_key:
+        if settings.app_env.strip().lower() in {"production", "prod"}:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="API_KEY is required in production mode.",
+            )
         return
 
-    if not provided_key or not secrets.compare_digest(provided_key, expected_key):
+    if not provided_key or not secrets.compare_digest(
+        provided_key.encode("utf-8"),
+        expected_key.encode("utf-8"),
+    ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing X-API-Key header.",

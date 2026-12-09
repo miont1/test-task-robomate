@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
     company_profile_path: str = "config/company_profile.yaml"
-    api_key: str | None = None
+    api_key: SecretStr | None = None
 
     # Database
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/robomate_leadgen"
@@ -74,17 +74,18 @@ class Settings(BaseSettings):
 
     # LLM Provider
     llm_provider: Literal["openai", "mock"] = "openai"
-    openai_api_key: str | None = None
+    llm_concurrency: int = Field(default=5, ge=1, le=50)
+    openai_api_key: SecretStr | None = None
     openai_base_url: str | None = None
     openai_model: str = "gpt-4o-mini"
     openai_timeout_seconds: float = Field(default=45.0, gt=0)
 
     # Telegram Notifier
-    telegram_bot_token: str | None = None
+    telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
 
     # Airtable Notifier
-    airtable_api_key: str | None = None
+    airtable_api_key: SecretStr | None = None
     airtable_base_id: str | None = None
     airtable_table_name: str = "Leads"
     airtable_base_rps: float = Field(default=5.0, gt=0)
@@ -119,12 +120,22 @@ class Settings(BaseSettings):
         mode="before",
     )
     @classmethod
-    def _empty_str_to_none(cls, value: Any) -> str | None:
+    def _empty_str_to_none(cls, value: Any) -> Any:
         """Normalize empty or whitespace-only optional secrets to None."""
+        if isinstance(value, SecretStr):
+            stripped = value.get_secret_value().strip()
+            return SecretStr(stripped) if stripped else None
         if isinstance(value, str):
             stripped = value.strip()
             return stripped or None
         return value
+
+    @model_validator(mode="after")
+    def _require_api_key_in_production(self) -> Settings:
+        """Fail closed if production mode is started without API_KEY configured."""
+        if self.app_env.strip().lower() in {"production", "prod"} and self.api_key is None:
+            raise ValueError("API_KEY must be set when APP_ENV is 'production'.")
+        return self
 
 
 @lru_cache(maxsize=1)

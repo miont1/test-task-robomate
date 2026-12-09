@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
 from app.db.models import RunStatus, RunTrigger
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    """Normalize naive or offset datetimes into UTC for safe arithmetic."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 class ScrapeRunRead(BaseModel):
@@ -35,7 +42,8 @@ class ScrapeRunRead(BaseModel):
         """Total elapsed runtime in seconds when finished_at is recorded."""
         if self.finished_at is None:
             return None
-        return round((self.finished_at - self.started_at).total_seconds(), 2)
+        elapsed = (_ensure_utc(self.finished_at) - _ensure_utc(self.started_at)).total_seconds()
+        return round(elapsed, 2)
 
 
 class DashboardStats(BaseModel):

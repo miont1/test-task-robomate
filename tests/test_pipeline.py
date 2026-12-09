@@ -369,3 +369,223 @@ async def test_pipeline_rejects_overlapping_run(
         release.set()
         run = await first_task
         assert run.status == RunStatus.COMPLETED
+
+
+async def test_pipeline_qualifies_candidates_concurrently_within_semaphore_limit(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    class _ConcurrentSpyQualifier(BaseLLMQualifier):
+        model_name = "concurrent-spy"
+
+        def __init__(self) -> None:
+            self.in_flight = 0
+            self.max_in_flight = 0
+
+        async def qualify(self, post: RawPost) -> LeadQualification:
+            self.in_flight += 1
+            self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                await asyncio.sleep(0.05)
+                return LeadQualification(
+                    score=8,
+                    pain_summary=f"Automation need for {post.title[:40]}",
+                    budget_stage_estimate="Active B2B budget",
+                    pitch_draft=f"Hi — Robomate can deliver {post.external_id}.",
+                    qualification_reasoning="Matched concurrent test criteria.",
+                )
+            finally:
+                self.in_flight -= 1
+
+    posts = [
+        _post(
+            f"conc_{idx}",
+            title=f"Seeking freelancer for AI agent workflow #{idx}",
+            body="Need FastAPI + OpenAI automation pipeline.",
+            minutes_ago=idx,
+        )
+        for idx in range(6)
+    ]
+    qualifier = _ConcurrentSpyQualifier()
+    settings = Settings(llm_provider="mock", llm_concurrency=3, max_posts_per_run=10)
+
+    async with httpx.AsyncClient() as client:
+        service = PipelineService(
+            settings=settings,
+            session_factory=session_factory,
+            http_client=client,
+            collectors=[_StubCollector(posts)],
+            pre_filter=PreFilter.from_settings(settings),
+            llm_qualifier=qualifier,
+            notifiers=[],
+        )
+        run = await service.run()
+
+    assert run.qualified_count == 6
+    assert qualifier.max_in_flight == 3
+
+
+async def test_llm_error_post_becoming_stale_updates_to_filtered_out_without_crash(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    stale_post = RawPost(
+        source="hackernews",
+        source_channel="Ask HN",
+        external_id="err_to_stale_1",
+        url="https://example.com/err_to_stale_1",
+        author="founder",
+        title="Seeking freelancer for AI agent automation",
+        body="Need n8n and OpenAI automation workflow.",
+        published_at=datetime.now(UTC) - timedelta(hours=2),
+    )
+    qualifier = _SpyQualifier(fail_ids={"err_to_stale_1"})
+    settings = Settings(_env_file=None, llm_provider="mock", freshness_hours=24)
+
+    async with httpx.AsyncClient() as client:
+        service1 = PipelineService(
+            settings=settings,
+            session_factory=session_factory,
+            http_client=client,
+            collectors=[_StubCollector([stale_post])],
+            pre_filter=PreFilter.from_settings(settings),
+            llm_qualifier=qualifier,
+            notifiers=[],
+        )
+        run1 = await service1.run()
+        assert run1.status == RunStatus.COMPLETED
+        assert run1.error_count == 1
+
+        # Next run with tighter freshness window: PreFilter now rejects err_to_stale_1.
+        tight_settings = Settings(_env_file=None, llm_provider="mock", freshness_hours=1)
+        service2 = PipelineService(
+            settings=tight_settings,
+            session_factory=session_factory,
+            http_client=client,
+            collectors=[_StubCollector([stale_post])],
+            pre_filter=PreFilter.from_settings(tight_settings),
+            llm_qualifier=_SpyQualifier(),
+            notifiers=[],
+        )
+        run2 = await service2.run()
+
+    assert run2.status == RunStatus.COMPLETED
+    assert run2.pre_filtered_count == 1
+    async with session_factory() as session:
+        rows = (await session.execute(select(Lead))).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].processing_status == ProcessingStatus.FILTERED_OUT
+        assert rows[0].filter_reason == "stale_post_exceeds_freshness_window"
+
+
+async def test_pipeline_uses_batch_notifier_and_retries_failed_notifications(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    class _BatchSpyNotifier(BaseNotifier):
+        channel_name = "airtable"
+
+        def __init__(self) -> None:
+            self.batches: list[list[int]] = []
+            self.should_succeed = False
+
+        async def send(self, client: httpx.AsyncClient, lead: HotLeadPayload) -> NotificationResult:
+            raise AssertionError("Expected send_batch to be called instead of single send")
+
+        async def send_batch(
+            self,
+            client: httpx.AsyncClient,
+            leads: list[HotLeadPayload],
+        ) -> list[NotificationResult]:
+            self.batches.append([lead.id for lead in leads])
+            return [
+                NotificationResult(
+                    channel=self.channel_name,
+                    success=self.should_succeed,
+                    external_record_id=f"rec_{lead.id}" if self.should_succeed else None,
+                    error_message=None if self.should_succeed else "Transient 503",
+                )
+                for lead in leads
+            ]
+
+    posts = [
+        _post(
+            "batch_1",
+            title="Seeking freelancer for AI agent automation",
+            body="Need n8n + OpenAI workflow automation.",
+            minutes_ago=5,
+        ),
+        _post(
+            "batch_2",
+            title="Seeking contractor for RAG chatbot",
+            body="Need FastAPI + LangChain workflow automation.",
+            minutes_ago=10,
+        ),
+    ]
+    notifier = _BatchSpyNotifier()
+    settings = Settings(_env_file=None, llm_provider="mock", hot_lead_score_threshold=7)
+
+    async with httpx.AsyncClient() as client:
+        service = PipelineService(
+            settings=settings,
+            session_factory=session_factory,
+            http_client=client,
+            collectors=[_StubCollector(posts)],
+            pre_filter=PreFilter.from_settings(settings),
+            llm_qualifier=_SpyQualifier(),
+            notifiers=[notifier],
+        )
+        run1 = await service.run()
+        assert run1.notified_count == 0
+        assert run1.error_count == 2
+        assert len(notifier.batches) == 1
+        assert len(notifier.batches[0]) == 2
+
+        notifier.should_succeed = True
+        run2 = await service.run()
+        assert run2.notified_count == 2
+        assert run2.error_count == 0
+        assert len(notifier.batches) == 2
+
+
+async def test_lead_service_escapes_like_wildcards_in_search(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.services import LeadService
+
+    posts = [
+        _post(
+            "pct_1",
+            title="Seeking freelancer for 100% AI automation",
+            body="Need OpenAI workflow automation.",
+            minutes_ago=5,
+        ),
+        _post(
+            "plain_2",
+            title="Seeking freelancer for RAG chatbot",
+            body="Need FastAPI automation workflow.",
+            minutes_ago=10,
+        ),
+    ]
+    settings = Settings(_env_file=None, llm_provider="mock")
+    async with httpx.AsyncClient() as client:
+        service = PipelineService(
+            settings=settings,
+            session_factory=session_factory,
+            http_client=client,
+            collectors=[_StubCollector(posts)],
+            pre_filter=PreFilter.from_settings(settings),
+            llm_qualifier=_SpyQualifier(),
+            notifiers=[],
+        )
+        await service.run()
+
+    lead_service = LeadService(session_factory=session_factory)
+    matched = await lead_service.list_leads(search="100%")
+    assert matched.total == 1
+    assert matched.items[0].external_id == "pct_1"
+
+
+def test_airtable_rate_limiter_works_across_multiple_event_loops() -> None:
+    from app.core.rate_limit import AirtableRateLimiter
+
+    limiter = AirtableRateLimiter(base_rps=50.0, pat_rps=50.0)
+    asyncio.run(limiter.acquire(api_key="pat_loop_test", base_id="app1"))
+    asyncio.run(limiter.acquire(api_key="pat_loop_test", base_id="app1"))

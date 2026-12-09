@@ -429,13 +429,27 @@ function buildLeadsQuery() {
 
 async function refreshAll() {
   try {
-    const [health, stats, leads, runs] = await Promise.all([
-      apiFetch("/api/health"),
+    const health = await apiFetch("/api/health");
+    renderHealth(health);
+
+    if (state.authRequired && !getApiKey()) {
+      document.getElementById("leads-container").innerHTML = `
+        <div class="bg-white rounded-xl border border-amber-200 p-8 text-center text-sm text-slate-600">
+          Authentication is enabled. Click <strong>API Key</strong> in the header to view leads, KPIs, and run history.
+        </div>
+      `;
+      document.getElementById("runs-tbody").innerHTML = `
+        <tr><td colspan="13" class="px-4 py-6 text-center text-slate-400">API key required to load run history.</td></tr>
+      `;
+      openApiKeyModal();
+      return;
+    }
+
+    const [stats, leads, runs] = await Promise.all([
       apiFetch("/api/stats"),
       apiFetch(buildLeadsQuery()),
       apiFetch("/api/runs?limit=15"),
     ]);
-    renderHealth(health);
     renderStats(stats);
     renderLeads(leads);
     renderRuns(runs);
@@ -532,6 +546,7 @@ function bindEvents() {
     updateApiKeyButton();
     closeApiKeyModal();
     showToast("API key saved for this session.", "success");
+    refreshAll();
   });
 
   const onFilterChange = () => {
