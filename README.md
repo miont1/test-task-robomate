@@ -224,11 +224,12 @@ sequenceDiagram
 | `FRESHNESS_HOURS` | `168` | Default lookback window (7 days) |
 | `HN_FREELANCER_FRESHNESS_HOURS` | `336` | Extended 14-day window for monthly *Ask HN: Freelancer? Seeking freelancer?* threads |
 | `MAX_POSTS_PER_RUN` | `25` | Caps posts sent to the LLM **after** DB deduplication and `PreFilter` |
+| `LLM_CONCURRENCY` | `5` | Maximum parallel LLM qualification requests per pipeline run (via `asyncio.Semaphore`) |
 | `HOT_LEAD_SCORE_THRESHOLD` | `7` | Minimum score (`1–10`) triggering Telegram/Airtable notifications |
 | `LLM_PROVIDER` | `openai` | `openai` (Structured Outputs, `temperature=0.0`) or `mock` (offline deterministic) |
 | `OPENAI_BASE_URL` | *(empty)* | Optional OpenAI-compatible endpoint (OpenRouter, Groq, Ollama, etc.) |
 | `SCRAPE_INTERVAL_MINUTES` | `30` | APScheduler background interval |
-| `API_KEY` | *(empty)* | Optional `X-API-Key` secret protecting `POST /api/pipeline/run` and `PATCH /api/leads/{id}/status` |
+| `API_KEY` | *(empty)* | Optional `X-API-Key` secret protecting `POST /api/pipeline/run`, `PATCH /api/leads/{id}/status`, and `POST /api/notifications/test` |
 | `AIRTABLE_BASE_RPS` / `AIRTABLE_PAT_RPS` | `5.0` / `50.0` | Rolling-window dual-tier rate limits per Base and per Personal Access Token |
 
 ### Airtable Dual-Tier Rate Limiting
@@ -258,6 +259,7 @@ sequenceDiagram
 | `PATCH` | `/api/leads/{id}/status` | Optional `X-API-Key` | Update CRM status (`new`, `contacted`, `rejected`) |
 | `GET` | `/api/stats` | Public | KPI aggregates & latest `ScrapeRun` |
 | `POST` | `/api/pipeline/run` | Optional `X-API-Key` | Trigger manual pipeline run (`409 Conflict` if already running) |
+| `POST` | `/api/notifications/test` | Optional `X-API-Key` | Send a synthetic or real lead alert to configured notification channels |
 | `GET` | `/api/runs` | Public | Recent pipeline execution audit history |
 
 ---
