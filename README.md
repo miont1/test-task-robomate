@@ -125,11 +125,12 @@ sequenceDiagram
 │   └── app/
 │       ├── main.py                   # Composition root, lifespan, domain error handlers, SPA
 │       ├── core/
-│       │   ├── config.py             # Pydantic BaseSettings (.env) & YAML profile loader
+│       │   ├── config.py             # Pydantic BaseSettings (.env, SecretStr) & YAML profile loader
 │       │   ├── exceptions.py         # Domain exceptions (LeadNotFoundError, StorageError, etc.)
+│       │   ├── http.py               # Shared HTTP retries, URL validation & secret redaction
 │       │   ├── logging.py            # UTC structured logging
 │       │   ├── rate_limit.py         # Dual-tier Airtable rate limiter (5 RPS/base, 50 RPS/PAT)
-│       │   └── security.py           # Optional X-API-Key dependency
+│       │   └── security.py           # Router-level X-API-Key auth (mandatory in production)
 │       ├── db/
 │       │   ├── base.py               # DeclarativeBase + naming conventions
 │       │   ├── models.py             # Lead, ScrapeRun, NotificationLog + status StrEnums
@@ -157,7 +158,7 @@ sequenceDiagram
 │       │   └── scheduler.py          # APScheduler 30m background interval manager
 │       ├── api/
 │       │   ├── deps.py               # Service DI helpers (no SQLAlchemy leakage in routes)
-│       │   └── routes/               # /api/health, /api/leads, /api/stats, /api/pipeline/run, /api/runs
+│       │   └── routes/               # /api/health, /api/leads, /api/stats, /api/pipeline/run, /api/notifications/test, /api/runs
 │       └── static/
 │           ├── index.html            # Tailwind CDN mini-CRM dashboard
 │           └── app.js                # Vanilla JS client
@@ -229,7 +230,7 @@ sequenceDiagram
 | `LLM_PROVIDER` | `openai` | `openai` (Structured Outputs, `temperature=0.0`) or `mock` (offline deterministic) |
 | `OPENAI_BASE_URL` | *(empty)* | Optional OpenAI-compatible endpoint (OpenRouter, Groq, Ollama, etc.) |
 | `SCRAPE_INTERVAL_MINUTES` | `30` | APScheduler background interval |
-| `API_KEY` | *(empty)* | Optional `X-API-Key` secret protecting `POST /api/pipeline/run`, `PATCH /api/leads/{id}/status`, and `POST /api/notifications/test` |
+| `API_KEY` | *(empty)* | `X-API-Key` secret protecting all `/api/*` endpoints except `GET /api/health` (mandatory when `APP_ENV=production`; empty allows open local demo only in `development`) |
 | `AIRTABLE_BASE_RPS` / `AIRTABLE_PAT_RPS` | `5.0` / `50.0` | Rolling-window dual-tier rate limits per Base and per Personal Access Token |
 
 ### Airtable Dual-Tier Rate Limiting
@@ -254,13 +255,15 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | `GET` | `/` | Public | Mini-CRM Single Page Application |
 | `GET` | `/api/health` | Public | DB readiness, scheduler status, active collectors & notifiers |
-| `GET` | `/api/leads` | Public | Paginated leads (`qualified_only`, `min_score`, `crm_status`, `source`, `search`) |
-| `GET` | `/api/leads/{id}` | Public | Lead detail + `notification_logs` |
-| `PATCH` | `/api/leads/{id}/status` | Optional `X-API-Key` | Update CRM status (`new`, `contacted`, `rejected`) |
-| `GET` | `/api/stats` | Public | KPI aggregates & latest `ScrapeRun` |
-| `POST` | `/api/pipeline/run` | Optional `X-API-Key` | Trigger manual pipeline run (`409 Conflict` if already running) |
-| `POST` | `/api/notifications/test` | Optional `X-API-Key` | Send a synthetic or real lead alert to configured notification channels |
-| `GET` | `/api/runs` | Public | Recent pipeline execution audit history |
+| `GET` | `/api/leads` | `X-API-Key`\* | Paginated leads (`qualified_only`, `min_score`, `crm_status`, `source`, `search`) |
+| `GET` | `/api/leads/{id}` | `X-API-Key`\* | Lead detail + `notification_logs` |
+| `PATCH` | `/api/leads/{id}/status` | `X-API-Key`\* | Update CRM status (`new`, `contacted`, `rejected`) |
+| `GET` | `/api/stats` | `X-API-Key`\* | KPI aggregates & latest `ScrapeRun` |
+| `POST` | `/api/pipeline/run` | `X-API-Key`\* | Trigger manual pipeline run (`409 Conflict` if already running) |
+| `POST` | `/api/notifications/test` | `X-API-Key`\* | Send a synthetic or real lead alert to configured notification channels |
+| `GET` | `/api/runs` | `X-API-Key`\* | Recent pipeline execution audit history |
+
+\*`X-API-Key` is required on all endpoints above whenever `API_KEY` is configured and is mandatory in `APP_ENV=production` (an empty `API_KEY` allows open access only in `development`).
 
 ---
 
